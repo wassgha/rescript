@@ -95,6 +95,8 @@ const media = {
     ipcRenderer.invoke("export:cancel", jobId),
   saveExport: (outputId: string, defaultName: string, title: string): Promise<MediaResult> =>
     ipcRenderer.invoke("export:save", outputId, defaultName, title),
+  saveExports: (outputIds: string[], names: string[], title: string): Promise<MediaResult> =>
+    ipcRenderer.invoke("export:save-many", outputIds, names, title),
   revealExport: (outputId: string): Promise<MediaResult> =>
     ipcRenderer.invoke("export:reveal", outputId),
   discardExport: (outputId: string): Promise<MediaResult> =>

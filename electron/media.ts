@@ -27,7 +27,7 @@ import {
   type WebContents,
 } from "electron";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import {
   copyFile,
   open,
@@ -252,6 +252,40 @@ function safeFileName(name: unknown, ext: string): string {
   const raw = typeof name === "string" ? basename(name) : "";
   const cleaned = raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
   return cleaned || `export.${ext}`;
+}
+
+/**
+ * Move a render to `dest` (copy instead once it's been saved somewhere, so the
+ * earlier save stays), and remember it lives there now.
+ */
+async function placeOutput(entry: OutputEntry, dest: string): Promise<void> {
+  if (entry.saved) {
+    await copyFile(entry.path, dest);
+  } else {
+    try {
+      await rename(entry.path, dest);
+    } catch (err) {
+      // Across volumes (EXDEV), or a scanner holding the temp file on
+      // Windows (EPERM/EBUSY): copy, then drop the temp.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EXDEV" && code !== "EPERM" && code !== "EBUSY") throw err;
+      await copyFile(entry.path, dest);
+      await removeQuietly(entry.path);
+    }
+  }
+  entry.path = dest;
+  entry.saved = true;
+}
+
+/** `dir/name`, or `dir/name (2).ext`… when another file already has it. */
+function freePath(dir: string, name: string, own: string): string {
+  const ext = extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  let candidate = join(dir, name);
+  for (let n = 2; candidate !== own && existsSync(candidate); n++) {
+    candidate = join(dir, `${stem} (${n})${ext}`);
+  }
+  return candidate;
 }
 
 function failFromRun(outcome: Extract<RunOutcome, { ok: false }>): Fail {
@@ -648,27 +682,54 @@ export function registerMediaIpc(): void {
       if (!extname(dest)) dest += `.${entry.ext}`;
       if (dest === entry.path) return { ok: true, name: basename(dest) };
       try {
-        if (entry.saved) {
-          await copyFile(entry.path, dest);
-        } else {
-          try {
-            await rename(entry.path, dest);
-          } catch (err) {
-            // Across volumes (EXDEV), or a scanner holding the temp file on
-            // Windows (EPERM/EBUSY): copy, then drop the temp.
-            const code = (err as NodeJS.ErrnoException).code;
-            if (code !== "EXDEV" && code !== "EPERM" && code !== "EBUSY") throw err;
-            await copyFile(entry.path, dest);
-            await removeQuietly(entry.path);
-          }
+        await placeOutput(entry, dest);
+      } catch (err) {
+        return ioFail(err);
+      }
+      lastSaveDir = dirname(dest);
+      return { ok: true, name: basename(dest) };
+    }
+  );
+
+  // Several renders at once (one file per exported part): pick a folder once,
+  // then place every file in it. Names already taken there get " (2)" etc.
+  ipcMain.handle(
+    "export:save-many",
+    async (event, outputIds: unknown, names: unknown, title: unknown) => {
+      if (
+        !Array.isArray(outputIds) ||
+        !Array.isArray(names) ||
+        outputIds.length === 0 ||
+        outputIds.length !== names.length
+      ) {
+        return { ok: false, code: "invalid" } satisfies Fail;
+      }
+      const entries = outputIds.map((id) => ownedOutput(event, id));
+      if (entries.some((e) => !e)) return { ok: false, code: "invalid" } satisfies Fail;
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const options: Electron.OpenDialogOptions = {
+        title: typeof title === "string" ? title : undefined,
+        defaultPath: lastSaveDir ?? app.getPath("downloads"),
+        properties: ["openDirectory", "createDirectory"],
+      };
+      const result = win
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options);
+      const dir = result.filePaths[0];
+      if (result.canceled || !dir) return { ok: false, code: "cancelled" } satisfies Fail;
+      const saved: string[] = [];
+      try {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]!;
+          const dest = freePath(dir, safeFileName(names[i], entry.ext), entry.path);
+          if (dest !== entry.path) await placeOutput(entry, dest);
+          saved.push(basename(dest));
         }
       } catch (err) {
         return ioFail(err);
       }
-      entry.path = dest;
-      entry.saved = true;
-      lastSaveDir = dirname(dest);
-      return { ok: true, name: basename(dest) };
+      lastSaveDir = dir;
+      return { ok: true, dir: basename(dir), names: saved };
     }
   );
 

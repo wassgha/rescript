@@ -53,7 +53,8 @@ async function writeSnapshot() {
   if (
     s.words.length === 0 &&
     s.manualCuts.length === 0 &&
-    s.sceneBoundaries.length === 0
+    s.sceneBoundaries.length === 0 &&
+    s.clipList.length === 0
   ) {
     return;
   }
@@ -74,6 +75,7 @@ async function writeSnapshot() {
       manualCuts: s.manualCuts,
       sceneBoundaries: s.sceneBoundaries,
       speakers: s.speakers,
+      clipList: s.clipList,
       media: s.videoFile,
       mediaType: s.videoFile.type,
       ...(source

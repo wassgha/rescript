@@ -179,14 +179,15 @@ export function useTranscriptSelection({
     useEditorStore.getState().seekTo(word.start + PLAYHEAD_EPSILON_S);
   }, []);
 
+  /** Seek to and select a clicked word; false when the click ended a drag selection. */
   const handleWordClick = useCallback(
-    (word: Word, el: HTMLElement) => {
+    (word: Word, el: HTMLElement): boolean => {
       const nativeSel = window.getSelection();
       // Drag ends with a click on the word under the cursor — leave the range alone.
-      if (nativeSel && !nativeSel.isCollapsed) return;
+      if (nativeSel && !nativeSel.isCollapsed) return false;
       seekToWord(word);
       const container = containerRef.current;
-      if (!container) return;
+      if (!container) return true;
       applyMarks([el]);
       clickSelectionRef.current = true;
       const cutOut = cutOutIdsRef.current.has(word.id);
@@ -196,6 +197,7 @@ export function useTranscriptSelection({
         anyKept: !cutOut,
       });
       setSelectedWords([word.id]);
+      return true;
     },
     [seekToWord, applyMarks, containerRef, setSelectedWords]
   );

@@ -36,6 +36,7 @@ import {
   getKeepRanges,
   isWordCutOut,
   mapSplitsToWords,
+  PLAYHEAD_EPSILON_S,
 } from "@/lib/edits";
 import { useTranscriptSelection } from "@/hooks/useTranscriptSelection";
 import { useTranscriptPlayheadFollow } from "@/hooks/useTranscriptPlayheadFollow";
@@ -113,6 +114,11 @@ const SplitMarker = memo(function SplitMarker({
     </button>
   );
 });
+
+/** A speaker turn's span in original time: first word start → last word end. */
+function turnRangeOf(words: readonly Word[]): { start: number; end: number } {
+  return { start: words[0].start, end: words[words.length - 1].end };
+}
 
 export default function TranscriptPanel() {
   const { t } = useI18n();
@@ -192,13 +198,16 @@ export default function TranscriptPanel() {
     activeWordId,
   });
 
-  // Clicking a word seeks — resume following so playback stays in view.
+  // Clicking a word seeks and plays from it — resume following so playback
+  // stays in view. A deleted word only seeks: the preview skips cuts, so
+  // playing would jump straight past it.
   const onWordClick = useCallback(
     (word: Word, el: HTMLElement) => {
       resumeFollowPlayhead();
-      handleWordClick(word, el);
+      if (!handleWordClick(word, el) || cutOutIds.has(word.id)) return;
+      useEditorStore.getState().playFrom(word.start + PLAYHEAD_EPSILON_S);
     },
-    [handleWordClick, resumeFollowPlayhead]
+    [handleWordClick, resumeFollowPlayhead, cutOutIds]
   );
 
   const toolbarOpen = !!(selection && !correcting && !assigningSpeaker);
@@ -471,6 +480,8 @@ export default function TranscriptPanel() {
                 if (visible.length === 0) return null;
                 // First turn in the full word list has no previous speaker to borrow from.
                 const canMove = turn.words[0].id !== words[0]?.id;
+                // Play from the turn's first word that survives the edit.
+                const firstKept = visible.find((w) => !cutOutIds.has(w.id));
                 return (
                   <div key={`${turn.speaker}-${turn.words[0].id}`} className="mb-7">
                     <SpeakerLabel
@@ -478,6 +489,10 @@ export default function TranscriptPanel() {
                       turnWordIds={turn.words.map((w) => w.id)}
                       turnStartWordId={turn.words[0].id}
                       canMove={canMove}
+                      playFrom={
+                        firstKept ? firstKept.start + PLAYHEAD_EPSILON_S : undefined
+                      }
+                      turnRange={turnRangeOf(turn.words)}
                     />
                     <p className="select-text text-[15px] leading-8">
                       {visible.map((w) => {

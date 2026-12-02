@@ -80,6 +80,12 @@ export interface RescriptDesktopMedia {
     defaultName: string,
     title: string
   ) => Promise<NativeMediaResult<{ name: string }>>;
+  /** Pick a folder once and move every render into it. `cancelled` if dismissed. */
+  saveExports: (
+    outputIds: string[],
+    names: string[],
+    title: string
+  ) => Promise<NativeMediaResult<{ dir: string; names: string[] }>>;
   revealExport: (outputId: string) => Promise<NativeMediaResult>;
   discardExport: (outputId: string) => Promise<NativeMediaResult>;
 }

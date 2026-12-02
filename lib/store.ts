@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import type {
+  ClipListItem,
   EditSnapshot,
   EditorStatus,
   ManualCut,
@@ -26,6 +27,7 @@ import {
   shrinkManualCuts,
   trimEdgeResult,
 } from "./edits";
+import { clampClipRange } from "./exportParts";
 import { isModelId, preferredModelFor, saveModelPreference } from "./models";
 import { isTranscriptSource, type TranscriptSource } from "./source";
 import { trackEvent } from "./telemetry";
@@ -68,19 +70,36 @@ import {
  */
 export type ExportResult =
   | { kind: "blob"; url: string }
-  | { kind: "file"; outputId: string; size: number; savedName?: string };
+  | { kind: "file"; outputId: string; size: number; savedName?: string }
+  /** Each part as its own file, packed into one .zip (web build). */
+  | { kind: "parts-blob"; url: string; fileName: string; count: number }
+  /** Each part as its own native render (desktop); `savedDir` once saved. */
+  | { kind: "parts-files"; outputIds: string[]; names: string[]; savedDir?: string };
 
 /** Whether two results refer to the same underlying URL / rendered file. */
 function sameExportResource(a: ExportResult, b: ExportResult): boolean {
-  if (a.kind === "blob") return b.kind === "blob" && a.url === b.url;
-  return b.kind === "file" && a.outputId === b.outputId;
+  switch (a.kind) {
+    case "blob":
+      return b.kind === "blob" && a.url === b.url;
+    case "file":
+      return b.kind === "file" && a.outputId === b.outputId;
+    case "parts-blob":
+      return b.kind === "parts-blob" && a.url === b.url;
+    case "parts-files":
+      return (
+        b.kind === "parts-files" &&
+        a.outputIds.length === b.outputIds.length &&
+        a.outputIds.every((id, i) => id === b.outputIds[i])
+      );
+  }
 }
 
 /** Free whatever an export result holds onto. */
 function disposeExportResult(result: ExportResult | null): void {
   if (!result) return;
-  if (result.kind === "blob") URL.revokeObjectURL(result.url);
-  else discardNativeExport(result.outputId);
+  if (result.kind === "blob" || result.kind === "parts-blob") URL.revokeObjectURL(result.url);
+  else if (result.kind === "file") discardNativeExport(result.outputId);
+  else for (const id of result.outputIds) discardNativeExport(id);
 }
 
 /**
@@ -92,6 +111,8 @@ function releaseMediaResources(file: File | null, result: ExportResult | null): 
   disposeExportResult(result);
   releaseNativeMedia(file);
 }
+
+export type ExportFileMode = "single" | "parts" | "clips";
 
 interface PendingTranscript {
   name: string;
@@ -174,9 +195,26 @@ interface EditorState {
   playing: boolean;
   videoEl: HTMLMediaElement | null;
 
+  /** Pieces queued to export as separate files (see ClipListItem). */
+  clipList: ClipListItem[];
+  nextClipListId: number;
+  /** Clip-list item picked on the timeline or in the list, or null. */
+  selectedClipListId: number | null;
+  /** Range dragged across the timeline waveform, offered to the clip list. */
+  timelineRange: TimeRange | null;
+  /**
+   * What started the current playback (e.g. `turn:12`, `clip:3`), so that
+   * control can show Pause. Cleared whenever playback stops.
+   */
+  playSource: string | null;
+  /** Pause when the playhead reaches this time (previewing one clip). */
+  playStopAt: number | null;
+
   // Export
   exportResult: ExportResult | null;
   exportOpen: boolean;
+  /** One edited file, one file per split part, or one per clip-list item. */
+  exportFileMode: ExportFileMode;
 
   // Actions
   /** Load media for editing. Pass `words` to skip Whisper and use that transcript. */
@@ -271,6 +309,21 @@ interface EditorState {
   setVideoEl: (el: HTMLMediaElement | null) => void;
   /** Play/pause, skipping out of cut ranges and restarting from the start if parked at the end. */
   togglePlayback: () => void;
+  /**
+   * Seek to `t` and start playback there (keeps playing if already playing).
+   * `source` names the control that started it; `stopAt` pauses there.
+   */
+  playFrom: (t: number, opts?: { source?: string; stopAt?: number }) => void;
+  pausePlayback: () => void;
+  /** Queue a range; returns the new item's id, or null if it is too short. */
+  addToClipList: (range: TimeRange, label: string, turnStartWordId?: number) => number | null;
+  /** Move a clip-list item's edges (clamped to the media, kept non-empty). */
+  updateClipListItem: (id: number, start: number, end: number) => void;
+  removeFromClipList: (id: number) => void;
+  clearClipList: () => void;
+  setSelectedClipListId: (id: number | null) => void;
+  setTimelineRange: (range: TimeRange | null) => void;
+  setExportFileMode: (mode: ExportFileMode) => void;
   /** Replace the current export result, freeing the previous one. */
   setExportResult: (result: ExportResult | null) => void;
   setExportOpen: (open: boolean) => void;
@@ -398,8 +451,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   playing: false,
   videoEl: null,
 
+  clipList: [],
+  nextClipListId: 1,
+  selectedClipListId: null,
+  timelineRange: null,
+  playSource: null,
+  playStopAt: null,
+
   exportResult: null,
   exportOpen: false,
+  exportFileMode: "single",
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -448,6 +509,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       waveform: null,
       hasAudio: false,
       duration: 0,
+      clipList: [],
+      nextClipListId: 1,
+      selectedClipListId: null,
+      timelineRange: null,
+      exportFileMode: "single",
     });
     // Funnel step between opening the app and getting a transcript. `kind` and
     // `source` are fixed vocabulary — nothing derived from the file itself.
@@ -476,6 +542,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const manualCuts = record.manualCuts ?? [];
     const sceneBoundaries = record.sceneBoundaries ?? [];
     const speakers = speakersFromWords(record.words, record.speakers ?? []);
+    const clipList = record.clipList ?? [];
     set({
       videoFile: file,
       mediaUrl: URL.createObjectURL(file),
@@ -502,6 +569,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedWordIds: [],
       nextManualCutId: maxId(manualCuts, 1),
       nextBoundaryId: maxId(sceneBoundaries, 1),
+      clipList,
+      nextClipListId: maxId(clipList, 1),
+      selectedClipListId: null,
+      timelineRange: null,
+      exportFileMode: "single",
       partialText: "",
       error: null,
       currentTime: 0,
@@ -567,6 +639,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedWordIds: [],
+      clipList: [],
+      nextClipListId: 1,
+      selectedClipListId: null,
+      timelineRange: null,
     });
     if (get().status === "ready") bumpAutosave();
   },
@@ -592,6 +668,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedWordIds: [],
+      clipList: [],
+      nextClipListId: 1,
+      selectedClipListId: null,
+      timelineRange: null,
       partialText: "",
       error: null,
       status: "ready",
@@ -915,13 +995,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setSelectedClipIndex: (selectedClipIndex) =>
     set({
       selectedClipIndex,
-      ...(selectedClipIndex != null ? { selectedCutIndex: null } : {}),
+      ...(selectedClipIndex != null
+        ? { selectedCutIndex: null, selectedClipListId: null }
+        : {}),
     }),
 
   setSelectedCutIndex: (selectedCutIndex) =>
     set({
       selectedCutIndex,
-      ...(selectedCutIndex != null ? { selectedClipIndex: null } : {}),
+      ...(selectedCutIndex != null
+        ? { selectedClipIndex: null, selectedClipListId: null }
+        : {}),
     }),
 
   setSelectedWords: (selectedWordIds) =>
@@ -929,7 +1013,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedWordIds,
       // A fresh word selection from the transcript supersedes a prior cut pick.
       // Timeline cut-word clicks re-select the cut afterward.
-      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null } : {}),
+      ...(selectedWordIds.length > 0
+        ? { selectedCutIndex: null, selectedClipListId: null }
+        : {}),
     }),
 
   beginGesture: () => {
@@ -1006,7 +1092,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (media) media.currentTime = time;
     set({ currentTime: time });
   },
-  setPlaying: (playing) => set({ playing }),
+  setPlaying: (playing) =>
+    set(playing ? { playing } : { playing, playSource: null, playStopAt: null }),
   setVideoEl: (videoEl) => set({ videoEl }),
   togglePlayback: () => {
     const s = get();
@@ -1022,6 +1109,75 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       media.pause();
     }
   },
+  playFrom: (time, opts) => {
+    get().seekTo(time);
+    set({ playSource: opts?.source ?? null, playStopAt: opts?.stopAt ?? null });
+    if (get().videoEl?.paused) get().togglePlayback();
+  },
+  pausePlayback: () => {
+    get().videoEl?.pause();
+  },
+
+  addToClipList: (range, label, turnStartWordId) => {
+    const s = get();
+    const clamped = clampClipRange(range.start, range.end, s.duration);
+    if (!clamped) return null;
+    const id = s.nextClipListId;
+    const item: ClipListItem = {
+      id,
+      ...clamped,
+      label,
+      ...(turnStartWordId !== undefined ? { turnStartWordId } : {}),
+    };
+    set({
+      clipList: [...s.clipList, item].sort((a, b) => a.start - b.start || a.id - b.id),
+      nextClipListId: id + 1,
+      selectedClipListId: id,
+      selectedClipIndex: null,
+      selectedCutIndex: null,
+    });
+    bumpAutosave();
+    return id;
+  },
+  updateClipListItem: (id, start, end) => {
+    const s = get();
+    const clamped = clampClipRange(start, end, s.duration);
+    if (!clamped) return;
+    let changed = false;
+    const clipList = s.clipList.map((item) => {
+      if (item.id !== id) return item;
+      if (item.start === clamped.start && item.end === clamped.end) return item;
+      changed = true;
+      return { ...item, ...clamped };
+    });
+    if (!changed) return;
+    set({ clipList });
+    bumpAutosave();
+  },
+  removeFromClipList: (id) => {
+    const s = get();
+    if (!s.clipList.some((item) => item.id === id)) return;
+    set({
+      clipList: s.clipList.filter((item) => item.id !== id),
+      selectedClipListId: s.selectedClipListId === id ? null : s.selectedClipListId,
+      ...(s.playSource === `clip:${id}` ? { playStopAt: null } : {}),
+    });
+    bumpAutosave();
+  },
+  clearClipList: () => {
+    if (get().clipList.length === 0) return;
+    set({ clipList: [], selectedClipListId: null, playStopAt: null });
+    bumpAutosave();
+  },
+  setSelectedClipListId: (selectedClipListId) =>
+    set({
+      selectedClipListId,
+      ...(selectedClipListId != null
+        ? { selectedClipIndex: null, selectedCutIndex: null, selectedWordIds: [] }
+        : {}),
+    }),
+  setTimelineRange: (timelineRange) => set({ timelineRange }),
+  setExportFileMode: (exportFileMode) => set({ exportFileMode }),
   setExportResult: (exportResult) => {
     const prev = get().exportResult;
     // Updating a result (e.g. recording where it was saved) keeps its file.
@@ -1066,8 +1222,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       gestureActive: false,
       currentTime: 0,
       playing: false,
+      clipList: [],
+      nextClipListId: 1,
+      selectedClipListId: null,
+      timelineRange: null,
+      playSource: null,
+      playStopAt: null,
       exportResult: null,
       exportOpen: false,
+      exportFileMode: "single",
     });
   },
 }));

@@ -15,8 +15,11 @@ import {
   ChevronDown,
   GripVertical,
   MoreHorizontal,
+  Pause,
+  Play,
   Plus,
   Replace,
+  Scissors,
   Trash2,
   UserRoundPen,
 } from "lucide-react";
@@ -49,6 +52,8 @@ export default function SpeakerLabel({
   turnWordIds,
   turnStartWordId,
   canMove,
+  playFrom,
+  turnRange,
 }: {
   speakerId: number;
   /** All word ids in this speaker turn (for Change speaker). */
@@ -56,6 +61,10 @@ export default function SpeakerLabel({
   turnStartWordId: number;
   /** False for the first turn — nothing to merge a boundary against. */
   canMove: boolean;
+  /** Where the turn's kept audio starts; absent when the whole turn is cut. */
+  playFrom?: number;
+  /** The turn's span (first word start → last word end), for the clip list. */
+  turnRange: { start: number; end: number };
 }) {
   const { t } = useI18n();
   const speakers = useEditorStore((s) => s.speakers);
@@ -70,6 +79,24 @@ export default function SpeakerLabel({
   const label = speakerLabel(speakers, speakerId);
   const displayLabel = localizedSpeakerName(label, t);
   const color = speakerColor(speakerId);
+
+  // Pause shows while this turn is playing: started here, or the playhead is
+  // inside it — so a second click on the same button pauses.
+  const playSource = `turn:${turnStartWordId}`;
+  const playingHere = useEditorStore(
+    (s) =>
+      s.playing &&
+      (s.playSource === playSource ||
+        (s.currentTime >= turnRange.start && s.currentTime < turnRange.end))
+  );
+  const clipItemId = useEditorStore(
+    (s) => s.clipList.find((c) => c.turnStartWordId === turnStartWordId)?.id ?? null
+  );
+  const toggleClip = useCallback(() => {
+    const store = useEditorStore.getState();
+    if (clipItemId != null) store.removeFromClipList(clipItemId);
+    else store.addToClipList(turnRange, displayLabel, turnStartWordId);
+  }, [clipItemId, turnRange, displayLabel, turnStartWordId]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -352,6 +379,41 @@ export default function SpeakerLabel({
           </PopoverContent>
         </div>
       </Popover>
+
+      {playFrom !== undefined && (
+        <button
+          type="button"
+          title={t(playingHere ? "speaker.pause" : "speaker.playFrom")}
+          aria-label={t(playingHere ? "speaker.pause" : "speaker.playFrom")}
+          onClick={() => {
+            const store = useEditorStore.getState();
+            if (playingHere) store.pausePlayback();
+            else store.playFrom(playFrom, { source: playSource });
+          }}
+          className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+            playingHere
+              ? "text-zinc-800 dark:text-zinc-100"
+              : "text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+          }`}
+        >
+          {playingHere ? <Pause size={12} /> : <Play size={12} />}
+        </button>
+      )}
+
+      <button
+        type="button"
+        title={t(clipItemId != null ? "speaker.removeFromClips" : "speaker.addToClips")}
+        aria-label={t(clipItemId != null ? "speaker.removeFromClips" : "speaker.addToClips")}
+        aria-pressed={clipItemId != null}
+        onClick={toggleClip}
+        className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition ${
+          clipItemId != null
+            ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+            : "text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+        }`}
+      >
+        <Scissors size={12} />
+      </button>
 
       <Popover open={menuOpen} onOpenChange={setMenuOpen} placement="bottom-start">
         <div className="relative">

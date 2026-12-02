@@ -290,6 +290,8 @@ export default function Editor() {
         e.preventDefault();
         e.stopPropagation();
         s.togglePlayback();
+      } else if (e.key === "Escape" && s.timelineRange && !s.exportOpen) {
+        s.setTimelineRange(null);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) s.redo();
@@ -312,9 +314,16 @@ export default function Editor() {
         s.status === "ready" &&
         !s.exportOpen
       ) {
+        // Clip-list item picked → take it off the list (the edit is untouched).
         // Cut region selected → restore it (also covers cut words clicked on
         // the timeline, which select their cut). Kept words → cut them. Clip
         // selected with no words → delete the clip.
+        if (s.selectedClipListId != null) {
+          e.preventDefault();
+          e.stopPropagation();
+          s.removeFromClipList(s.selectedClipListId);
+          return;
+        }
         if (s.selectedCutIndex != null) {
           e.preventDefault();
           e.stopPropagation();

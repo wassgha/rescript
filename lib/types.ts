@@ -38,6 +38,21 @@ export interface SceneBoundary {
   time: number;
 }
 
+/**
+ * A piece of the original media queued for export as its own file (the clip
+ * list). Its range is in original media time; anything cut inside it stays
+ * cut in the exported file.
+ */
+export interface ClipListItem {
+  id: number;
+  start: number;
+  end: number;
+  /** Shown in the list and appended to the file name (e.g. the speaker's name). */
+  label: string;
+  /** First word of the speaker turn it was added from, if any. */
+  turnStartWordId?: number;
+}
+
 /** Named speaker in the project (id matches Word.speaker). */
 export interface SpeakerInfo {
   id: number;
