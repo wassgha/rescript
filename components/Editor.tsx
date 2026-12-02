@@ -265,15 +265,18 @@ export default function Editor() {
   // three-pane editor takes over (and shrinks back on "start over").
   // Cover the swap with a brief overlay so the layout reflow isn't visible
   // while the window animates between sizes.
+  // Keyed on idle-ness, not status: a status change inside the overlay window
+  // (a short file leaves "preparing" in well under 380 ms) used to re-run this,
+  // cancel the hide timer and return early — leaving the overlay up for good.
+  const idle = status === "idle";
   useEffect(() => {
-    const idle = status === "idle";
     window.rescriptDesktop?.setWindowMode(idle ? "compact" : "expanded");
     if (!isElectron || wasIdle.current === idle) return;
     wasIdle.current = idle;
     setModeTransitioning(true);
     const timer = window.setTimeout(() => setModeTransitioning(false), WINDOW_MODE_OVERLAY_MS);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [idle]);
 
   // Global shortcuts: space = play/pause, ⌘Z / ⇧⌘Z = undo / redo, S = split,
   // Delete/Backspace = delete selected clip or restore selected cut / cut words.
