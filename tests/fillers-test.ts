@@ -62,4 +62,16 @@ function w(text: string, id: number, deleted = false): Word {
   }
 }
 
+{
+  const persianFillers = ["اِم", "اِ", "اوم", "اِمم،"];
+  for (const word of persianFillers) {
+    if (!isFillerWord(word)) throw new Error(`expected ${word} to be a filler`);
+  }
+  // «ام» is also the detached "-am" suffix (e.g. «رفته ام»), and «خب» is a
+  // real discourse word — neither may be cut automatically.
+  for (const word of ["ام", "خب", "سلام"]) {
+    if (isFillerWord(word)) throw new Error(`did not expect ${word} to be a filler`);
+  }
+}
+
 console.log("ALL FILLER TESTS PASSED");

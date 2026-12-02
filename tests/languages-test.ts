@@ -16,6 +16,7 @@ import {
   if (!isTranscriptLanguage("de")) throw new Error("expected de to be valid");
   if (!isTranscriptLanguage("pt")) throw new Error("expected pt to be valid");
   if (!isTranscriptLanguage("sv")) throw new Error("expected sv to be valid");
+  if (!isTranscriptLanguage("fa")) throw new Error("expected fa to be valid");
   if (!isTranscriptLanguage("zh")) throw new Error("expected zh to be valid");
   if (isTranscriptLanguage("it")) throw new Error("did not expect it to be valid");
 }
@@ -23,7 +24,7 @@ import {
   const labels = TRANSCRIPT_LANGUAGE_ORDER.map(
     (id) => TRANSCRIPT_LANGUAGES[id].nativeLabel
   );
-  if (labels.join(",") !== "English,Español,Français,Deutsch,Português,中文,Svenska") {
+  if (labels.join(",") !== "English,Español,Français,Deutsch,Português,中文,Svenska,فارسی") {
     throw new Error(`unexpected language order: ${labels.join(",")}`);
   }
 }

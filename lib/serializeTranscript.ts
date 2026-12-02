@@ -1,6 +1,7 @@
 import { en } from "@/lib/i18n/messages/en";
 import { getCutRanges, originalToEdited } from "./edits";
 import { speakerLabel, speakersFromWords } from "./speakers";
+import { transcriptDirection } from "./textDirection";
 import { groupWordsBySpeaker } from "./transcript";
 import type { SpeakerInfo, TimeRange, Word } from "./types";
 import { zipStore } from "./zipStore";
@@ -263,12 +264,18 @@ function serializeDocx(
 ): Uint8Array {
   const paragraphs = turns
     .map((turn) => {
-      const body = `<w:p><w:pPr><w:spacing w:after="240"/></w:pPr><w:r><w:t xml:space="preserve">${escapeXml(turn.text)}</w:t></w:r></w:p>`;
+      // Right-to-left turns (Persian, Arabic, Hebrew) need bidi paragraphs and
+      // rtl runs, or Word left-aligns them and misorders mixed text.
+      const rtl =
+        transcriptDirection(turn.text.split(/\s+/).map((text) => ({ text }))) === "rtl";
+      const bidi = rtl ? "<w:bidi/>" : "";
+      const rtlRun = rtl ? "<w:rtl/>" : "";
+      const body = `<w:p><w:pPr>${bidi}<w:spacing w:after="240"/></w:pPr><w:r>${rtl ? `<w:rPr>${rtlRun}</w:rPr>` : ""}<w:t xml:space="preserve">${escapeXml(turn.text)}</w:t></w:r></w:p>`;
       if (!speakerLabels) {
         if (!timestamps) return body;
         const heading = `[${formatTranscriptTimestamp(turn.start)}]`;
         return [
-          `<w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${escapeXml(heading)}</w:t></w:r></w:p>`,
+          `<w:p><w:pPr>${bidi}<w:spacing w:after="80"/></w:pPr><w:r><w:rPr><w:b/>${rtlRun}</w:rPr><w:t xml:space="preserve">${escapeXml(heading)}</w:t></w:r></w:p>`,
           body,
         ].join("");
       }
@@ -278,7 +285,7 @@ function serializeDocx(
         : label;
       return [
         // Speaker heading (bold)
-        `<w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${escapeXml(heading)}</w:t></w:r></w:p>`,
+        `<w:p><w:pPr>${bidi}<w:spacing w:after="80"/></w:pPr><w:r><w:rPr><w:b/>${rtlRun}</w:rPr><w:t xml:space="preserve">${escapeXml(heading)}</w:t></w:r></w:p>`,
         // Body
         body,
       ].join("");
@@ -432,7 +439,7 @@ function wordsToCues(words: Word[], shortCues: boolean): Cue[] {
 
 /** True when a word looks like the end of a sentence (ASR usually keeps the mark). */
 function endsSentence(text: string): boolean {
-  return /[.!?…。？！]["'"”’」』】）)\]]*$/u.test(text.trim());
+  return /[.!?…。？！؟۔]["'"”’」』】）)\]»]*$/u.test(text.trim());
 }
 
 function formatCueBody(

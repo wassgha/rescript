@@ -1,4 +1,4 @@
-export type TranscriptLanguage = "en" | "es" | "fr" | "de" | "pt" | "zh" | "sv";
+export type TranscriptLanguage = "en" | "es" | "fr" | "de" | "pt" | "zh" | "sv" | "fa";
 
 export interface TranscriptLanguageInfo {
   label: string;
@@ -53,6 +53,12 @@ export const TRANSCRIPT_LANGUAGES: Record<
     flag: "🇸🇪",
     code: "SV",
   },
+  fa: {
+    label: "Persian",
+    nativeLabel: "فارسی",
+    flag: "🇮🇷",
+    code: "FA",
+  },
   zh: {
     label: "Chinese",
     nativeLabel: "中文",
@@ -69,6 +75,7 @@ export const TRANSCRIPT_LANGUAGE_ORDER: TranscriptLanguage[] = [
   "pt",
   "zh",
   "sv",
+  "fa",
 ];
 
 export function isTranscriptLanguage(
@@ -81,6 +88,7 @@ export function isTranscriptLanguage(
     value === "de" ||
     value === "pt" ||
     value === "sv" ||
+    value === "fa" ||
     value === "zh"
   );
 }

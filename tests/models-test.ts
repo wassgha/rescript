@@ -9,6 +9,10 @@ import {
   isModelId,
   isParakeetModel,
   isWhisperModel,
+  dedicatedModelFor,
+  modelSupportsLanguage,
+  preferredModelFor,
+  saveModelPreference,
 } from "../lib/models";
 import { isTranscriptSource } from "../lib/source";
 
@@ -97,5 +101,51 @@ for (const id of MODEL_ORDER) {
 //   MODELS.crisperTurbo.id === "Masterx/CrisperWhisper2.0-turbo-ONNX",
 //   "crisperTurbo Hub id"
 // );
+
+// Persian: a dedicated fine-tune, pinned to the evaluated Hub commit, q4 on both
+// devices (q4 matched q8 accuracy in the evaluation and is 30 % smaller).
+assert(isWhisperModel("persian"), "persian is Whisper");
+assert(MODEL_ORDER.includes("persian"), "persian is listed");
+assert(MODELS.persian.id === "mehrshadjavid/whisper-large-v3-turbo-persian-ONNX", "persian repo");
+assert(/^[0-9a-f]{40}$/.test(MODELS.persian.revision ?? ""), "persian pinned to a commit");
+assert(
+  MODELS.persian.dtype.wasm.encoder_model === "q4" &&
+    MODELS.persian.dtype.webgpu.decoder_model_merged === "q4",
+  "persian runs q4"
+);
+assert(modelSupportsLanguage("persian", "fa"), "persian transcribes fa");
+assert(!modelSupportsLanguage("persian", "en"), "persian is Persian-only");
+assert(!modelSupportsLanguage("parakeet", "fa"), "parakeet has no Persian");
+assert(!modelSupportsLanguage("parakeet", "zh"), "parakeet has no Chinese");
+assert(modelSupportsLanguage("parakeet", "sv"), "parakeet has Swedish");
+assert(modelSupportsLanguage("small", "fa"), "small is multilingual");
+assert(dedicatedModelFor("fa") === "persian", "fa has a dedicated model");
+assert(dedicatedModelFor("en") === null, "en has no dedicated model");
+
+{
+  // Per-language preference, backed by a fake localStorage.
+  const store = new Map<string, string>();
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    },
+  };
+  assert(preferredModelFor("en") === "base", "fresh install → base");
+  assert(preferredModelFor("fa") === "persian", "fresh install, fa → persian");
+  saveModelPreference("parakeet", "en");
+  assert(preferredModelFor("en") === "parakeet", "en keeps the user's pick");
+  assert(preferredModelFor("fa") === "persian", "fa still prefers persian over parakeet");
+  assert(preferredModelFor("zh") === "base", "parakeet pick falls back for zh");
+  saveModelPreference("persian", "fa");
+  assert(store.get("rescript.model") === "parakeet", "dedicated pick leaves general pref alone");
+  assert(preferredModelFor("en") === "parakeet", "back to en restores parakeet");
+  saveModelPreference("small", "fa");
+  assert(preferredModelFor("fa") === "small", "explicit small for fa is respected");
+  assert(preferredModelFor("de") === "small", "multilingual pick becomes general");
+  store.set("rescript.model.en", "persian"); // stale / hand-edited value
+  assert(preferredModelFor("en") === "small", "unsupported stored pick is ignored");
+  delete (globalThis as { window?: unknown }).window;
+}
 
 console.log("models-test: ok");

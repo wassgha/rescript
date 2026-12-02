@@ -26,7 +26,7 @@ import {
   shrinkManualCuts,
   trimEdgeResult,
 } from "./edits";
-import { isModelId, loadModelPreference, saveModelPreference } from "./models";
+import { isModelId, preferredModelFor, saveModelPreference } from "./models";
 import { isTranscriptSource, type TranscriptSource } from "./source";
 import { trackEvent } from "./telemetry";
 import {
@@ -522,7 +522,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setSource: (source) => {
     if (isModelId(source)) {
-      saveModelPreference(source);
+      saveModelPreference(source, get().transcriptLanguage);
       set({ source, pendingTranscript: null });
     } else {
       set({ source });
@@ -530,7 +530,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
   setTranscriptLanguage: (transcriptLanguage) => {
     saveTranscriptLanguagePreference(transcriptLanguage);
-    set({ transcriptLanguage });
+    // Follow the language with its preferred model (e.g. Persian → the Persian
+    // fine-tune, and back to the user's earlier pick), so a model that cannot
+    // transcribe the new language is never left selected.
+    if (isModelId(get().source)) {
+      set({ transcriptLanguage, source: preferredModelFor(transcriptLanguage) });
+    } else {
+      set({ transcriptLanguage });
+    }
   },
   setPendingTranscript: (pendingTranscript) => set({ pendingTranscript }),
   setDuration: (duration) => {
@@ -1036,7 +1043,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       duration: 0,
       waveform: null,
       hasAudio: false,
-      source: loadModelPreference(),
+      source: preferredModelFor(loadTranscriptLanguagePreference()),
       transcriptLanguage: loadTranscriptLanguagePreference(),
       pendingTranscript: null,
       projectId: null,
@@ -1065,9 +1072,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 }));
 
-/** Apply the stored model preference after mount (avoids SSR/localStorage mismatch). */
+/**
+ * Apply the stored model preference for the current transcript language after
+ * mount (avoids SSR/localStorage mismatch). Hydrate the language first.
+ */
 export function hydrateModelPreference() {
-  const stored = loadModelPreference();
+  const stored = preferredModelFor(useEditorStore.getState().transcriptLanguage);
   const current = useEditorStore.getState().source;
   // Don't clobber an in-progress import selection.
   if (current === "import" || stored === current) return;

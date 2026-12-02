@@ -35,6 +35,7 @@ import {
   MODELS,
   isModelId,
   isWhisperModel,
+  modelSupportsLanguage,
 } from "@/lib/models";
 import type { TranscriptSource } from "@/lib/source";
 import {
@@ -44,6 +45,7 @@ import {
 } from "@/lib/store";
 import Popover, { PopoverContent, PopoverTrigger } from "./Popover";
 import { useI18n } from "./I18nProvider";
+import { uiLocaleDir } from "@/lib/i18n";
 
 export type ModelOptionContextValue = {
   /** Currently selected source id. */
@@ -147,8 +149,9 @@ export default function ModelSelector({
   const listId = useId();
 
   useEffect(() => {
-    hydrateModelPreference();
+    // Language first: the preferred model depends on it.
     hydrateTranscriptLanguagePreference();
+    hydrateModelPreference();
   }, []);
 
   const closeMenu = useCallback(() => {
@@ -324,6 +327,7 @@ export default function ModelSelector({
 const SOURCE_ICONS: Record<TranscriptSource, IconComponent> = {
   base: SignalBarsLow,
   small: SignalBarsMedium,
+  persian: SignalBarsHigh,
   parakeet: SignalBarsHigh,
   import: FileText,
 };
@@ -367,6 +371,12 @@ export function ModelOption({
 
   useOptionTrigger(id, { label: resolvedLabel, icon: Icon }, autoTrigger);
 
+  // Only list models that can transcribe the chosen language (Parakeet has no
+  // Persian; the Persian fine-tune has nothing else). The store switches away
+  // from a hidden model when the language changes.
+  const transcriptLanguage = useEditorStore((s) => s.transcriptLanguage);
+  if (isModelId(id) && !modelSupportsLanguage(id, transcriptLanguage)) return null;
+
   const handleClick = () => {
     if (onSelect) {
       onSelect(optionCtx);
@@ -397,7 +407,9 @@ export function ModelOption({
             {resolvedLabel}
           </span>
           {resolvedMeta && (
-            <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">{resolvedMeta}</span>
+            // Sizes and formats ("~760 MB", "SRT / VTT / JSON") are Latin
+            // text; isolate them so an RTL menu doesn't reorder them.
+            <span dir="ltr" className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">{resolvedMeta}</span>
           )}
         </span>
         {children}
@@ -418,7 +430,7 @@ export function LanguageSection() {
   const selector = useSelectorCtx();
   const [submenuOpen, setSubmenuOpen] = useState(false);
   const submenuId = useId();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const active = TRANSCRIPT_LANGUAGES[language];
 
   const select = (next: TranscriptLanguage) => {
@@ -437,7 +449,7 @@ export function LanguageSection() {
       <Popover
         open={submenuOpen}
         onOpenChange={setSubmenuOpen}
-        placement="right-start"
+        placement={uiLocaleDir(locale) === "rtl" ? "left-start" : "right-start"}
         offsetMain={6}
         portal={false}
         escapeStopPropagation
@@ -466,7 +478,7 @@ export function LanguageSection() {
               </span>
               <ChevronRight
                 size={14}
-                className={`shrink-0 text-zinc-400 transition dark:text-zinc-500 ${submenuOpen ? "rotate-180" : ""
+                className={`shrink-0 text-zinc-400 transition rtl:-scale-x-100 dark:text-zinc-500 ${submenuOpen ? "rotate-180" : ""
                   }`}
               />
             </button>

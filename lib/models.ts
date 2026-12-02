@@ -1,7 +1,11 @@
+import type { TranscriptLanguage } from "./languages";
+
 /** Local speech models offered on the upload screen. */
 export type WhisperModel =
   | "base"
   | "small"
+  /** Persian-only fine-tune of large-v3-turbo; see {@link MODELS.persian}. */
+  | "persian"
   // | "medium"
   /** CrisperWhisper 2.0 Small, exported by tools/crisperwhisper-onnx. */
   // | "crisperSmall"
@@ -19,12 +23,23 @@ type ModelDisplay = {
   description: string;
   /** Approximate download size shown in the UI. */
   size: string;
+  /**
+   * Transcript languages this model can transcribe; omitted means every
+   * language in {@link TranscriptLanguage}. A single entry marks a dedicated
+   * model, which {@link preferredModelFor} picks when that language is chosen.
+   */
+  languages?: readonly TranscriptLanguage[];
 };
 
 export type WhisperModelInfo = ModelDisplay & {
   backend: "whisper";
   /** Hugging Face model id (ONNX export compatible with transformers.js). */
   id: string;
+  /**
+   * Hub commit to load instead of `main`. Pinned for third-party repos so a
+   * later push cannot change what users download without a code change here.
+   */
+  revision?: string;
   /** dtype configuration per device. */
   dtype: {
     webgpu: Record<string, DType>;
@@ -69,6 +84,7 @@ export const MODEL_ORDER: ModelId[] = [
   "base",
   "small",
   // "medium",
+  "persian",
   "parakeet",
   // "crisperSmall",
   // "crisperTurbo",
@@ -179,6 +195,7 @@ const WHISPER_DTYPE = {
 export const MODELS: {
   base: WhisperModelInfo;
   small: WhisperModelInfo;
+  persian: WhisperModelInfo;
   // medium: WhisperModelInfo;
   parakeet: ParakeetModelInfo;
   // crisperSmall: WhisperModelInfo;
@@ -210,6 +227,25 @@ export const MODELS: {
   //   size: "~1.1 GB",
   //   dtype: WHISPER_MEDIUM_DTYPE,
   // },
+  /**
+   * givia/whisper-large-v3-turbo-persian (CC-BY-4.0 — credited in README), as
+   * the browser ONNX build with cross-attention outputs for word timestamps.
+   * A third-party export, pinned to the commit that was evaluated (q4 matched
+   * q8 on accuracy and is smaller, so both devices use it).
+   */
+  persian: {
+    backend: "whisper",
+    id: "mehrshadjavid/whisper-large-v3-turbo-persian-ONNX",
+    revision: "dc9d1b9e980401d0c45ff6fed1b65e97f8c26f4f",
+    label: "Whisper Turbo Persian",
+    description: "Fine-tuned for Persian (Farsi). Far more accurate on Farsi than Base or Small.",
+    size: "~760 MB",
+    dtype: {
+      webgpu: { encoder_model: "q4", decoder_model_merged: "q4" },
+      wasm: { encoder_model: "q4", decoder_model_merged: "q4" },
+    },
+    languages: ["fa"],
+  },
   parakeet: {
     backend: "parakeet",
     id: "parakeet-tdt-0.6b-v3",
@@ -217,6 +253,8 @@ export const MODELS: {
     label: "Parakeet v3",
     description:
       "NVIDIA FastConformer — faster on WebGPU, strong EU-language accuracy. Auto-detects language.",
+    // Parakeet v3 covers 25 European languages; Chinese and Persian are not among them.
+    languages: ["en", "es", "fr", "de", "pt", "sv"],
     // WASM int8 encoder + fp16 decoder ~690 MB; WebGPU fp16 + fp32 ~1.3 GB.
     size: "~1.3 GB",
   },
@@ -266,6 +304,7 @@ export function isWhisperModel(value: unknown): value is WhisperModel {
   return (
     value === "base" ||
     value === "small" ||
+    value === "persian" ||
     value === "medium" ||
     value === "crisperSmall" ||
     value === "crisperTurbo"
@@ -283,23 +322,58 @@ export function isModelId(value: unknown): value is ModelId {
 
 const MODEL_STORAGE_KEY = "rescript.model";
 
-/** Read the last-selected speech model from localStorage (defaults to base). */
-export function loadModelPreference(): ModelId {
-  if (typeof window === "undefined") return "base";
+/** Whether `model` can transcribe `language`. */
+export function modelSupportsLanguage(model: ModelId, language: TranscriptLanguage): boolean {
+  const languages = MODELS[model].languages;
+  return !languages || languages.includes(language);
+}
+
+/** The model built for `language` alone (e.g. Persian), if there is one. */
+export function dedicatedModelFor(language: TranscriptLanguage): ModelId | null {
+  for (const id of MODEL_ORDER) {
+    const languages = MODELS[id].languages;
+    if (languages?.length === 1 && languages[0] === language) return id;
+  }
+  return null;
+}
+
+function readStoredModel(key: string): ModelId | null {
+  if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(MODEL_STORAGE_KEY);
-    if (isModelId(raw)) return raw;
+    const raw = window.localStorage.getItem(key);
+    return isModelId(raw) ? raw : null;
   } catch {
     // private mode / disabled storage
+    return null;
   }
+}
+
+/**
+ * The model to preselect for `language`: the user's last pick for that
+ * language, else its dedicated model, else their general pick if it can
+ * handle the language, else Base.
+ */
+export function preferredModelFor(language: TranscriptLanguage): ModelId {
+  const forLanguage = readStoredModel(`${MODEL_STORAGE_KEY}.${language}`);
+  if (forLanguage && modelSupportsLanguage(forLanguage, language)) return forLanguage;
+  const dedicated = dedicatedModelFor(language);
+  if (dedicated) return dedicated;
+  const general = readStoredModel(MODEL_STORAGE_KEY);
+  if (general && modelSupportsLanguage(general, language)) return general;
   return "base";
 }
 
-/** Persist the selected speech model for the next visit. */
-export function saveModelPreference(model: ModelId) {
+/**
+ * Persist the selected speech model for `language`. Multilingual picks also
+ * become the general preference that other languages fall back to.
+ */
+export function saveModelPreference(model: ModelId, language: TranscriptLanguage) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(MODEL_STORAGE_KEY, model);
+    window.localStorage.setItem(`${MODEL_STORAGE_KEY}.${language}`, model);
+    if (MODELS[model].languages?.length !== 1) {
+      window.localStorage.setItem(MODEL_STORAGE_KEY, model);
+    }
   } catch {
     // private mode / disabled storage
   }

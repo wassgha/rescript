@@ -45,6 +45,7 @@ import {
   type WhisperModel,
 } from "@/lib/models";
 import { cleanTranscript } from "@/lib/hallucinations";
+import { attachDetachedPunctuation } from "@/lib/asrPunctuation";
 import {
   ALIGN_LEAD_S,
   alignWordsToSpeech,
@@ -437,6 +438,7 @@ const models = new ModelManager({
         task: "automatic-speech-recognition",
         modelId: info.id,
         dtype: info.dtype,
+        ...(info.revision ? { pipelineOptions: { revision: info.revision } } : {}),
         cacheKey: env.cacheKey ?? "transformers-cache",
         onDevice: (device) => {
           asrDevice = device;
@@ -727,9 +729,9 @@ function wordsFromChunks(
   mediaDuration: number
 ): Word[] {
   const clampLocal = (t: number) => Math.min(Math.max(t, 0), segmentDuration);
-  const usable = chunks
-    .map((c) => ({ text: c.text.trim(), timestamp: c.timestamp }))
-    .filter((c) => c.text.length > 0);
+  // Trims, drops empty chunks, and glues split-off punctuation (Persian «،»,
+  // «10» + «,000», …) back onto its word.
+  const usable = attachDetachedPunctuation(chunks);
 
   return usable.map((c, i) => {
     const localStart = clampLocal(c.timestamp[0] ?? 0);

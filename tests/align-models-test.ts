@@ -17,6 +17,7 @@ function assert(cond: boolean, msg: string) {
   assert(alignModelFor("pt")?.normalize === "latin-lower", "pt uses MMS folding");
   assert(alignModelFor("zh")?.normalize === "cjk", "zh uses CJK normalize");
   assert(alignModelFor("en")?.normalize === "latin-upper", "en stays uppercase");
+  assert(alignModelFor("fa") === null, "fa (Arabic script) → VAD heuristic, no CTC");
   assert(alignModelFor(undefined) === null, "missing language → no CTC");
   assert(alignModelFor("xx") === null, "unknown language → no CTC");
 
