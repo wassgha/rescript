@@ -17,6 +17,7 @@ export const UI_LOCALES = [
   "pt",
   "it",
   "sv",
+  "fa",
 ] as const;
 
 export type UiLocale = (typeof UI_LOCALES)[number];
@@ -31,6 +32,8 @@ export type UiLocaleMeta = {
   htmlLang: string;
   /** Native endonym shown in the language picker (not translated). */
   nativeLabel: string;
+  /** Text direction; omitted means left-to-right. */
+  dir?: "rtl";
   /** electron-builder NSIS language code, when an installer translation exists. */
   nsis?: string;
   /** Return true when a lowered BCP-47 tag should resolve to this locale. */
@@ -112,7 +115,19 @@ export const UI_LOCALE_META: Record<UiLocale, UiLocaleMeta> = {
     nsis: "it_IT",
     match: prefix("it"),
   },
+  fa: {
+    htmlLang: "fa",
+    nativeLabel: "فارسی",
+    dir: "rtl",
+    // Dari (`prs`) is written and read as Persian too.
+    match: (tag) => prefix("fa")(tag) || prefix("prs")(tag),
+  },
 };
+
+/** Text direction for a UI locale, for `<html dir>` and direction-aware placement. */
+export function uiLocaleDir(locale: UiLocale): "ltr" | "rtl" {
+  return UI_LOCALE_META[locale].dir ?? "ltr";
+}
 
 function isTraditionalChinese(tag: string): boolean {
   if (tag === "zh-hant" || tag.startsWith("zh-hant-")) return true;
@@ -134,6 +149,7 @@ const MATCH_ORDER: readonly UiLocale[] = [
   "pt",
   "it",
   "sv",
+  "fa",
   "en",
 ];
 
@@ -174,8 +190,9 @@ export function resolveUiLocale(
   return DEFAULT_UI_LOCALE;
 }
 
-/** Inline boot script so `document.documentElement.lang` is correct before paint. */
+/** Inline boot script so `<html lang>` and `<html dir>` are correct before paint. */
 export function buildLocaleBootScript(): string {
+  const rtl = UI_LOCALES.filter((locale) => uiLocaleDir(locale) === "rtl");
   const rules = MATCH_ORDER.map((locale) => {
     const meta = UI_LOCALE_META[locale];
     // Encode each matcher as an explicit check list for the boot IIFE.
@@ -185,11 +202,14 @@ export function buildLocaleBootScript(): string {
     if (locale === "zh-CN") {
       return `if(v==="zh"||v.indexOf("zh-")===0){l=${JSON.stringify(locale)};break}`;
     }
+    if (locale === "fa") {
+      return `if(v==="fa"||v.indexOf("fa-")===0||v==="prs"||v.indexOf("prs-")===0){l=${JSON.stringify(locale)};break}`;
+    }
     const base = meta.htmlLang.split("-")[0];
     return `if(v===${JSON.stringify(base)}||v.indexOf(${JSON.stringify(`${base}-`)})===0){l=${JSON.stringify(locale)};break}`;
   }).join("");
 
-  return `(function(){try{var p=localStorage.getItem(${JSON.stringify(UI_LOCALE_STORAGE_KEY)})||"system";var l=p;if(p==="system"){var a=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language];l=${JSON.stringify(DEFAULT_UI_LOCALE)};for(var i=0;i<a.length;i++){var v=(a[i]||"").toLowerCase().replace(/_/g,"-");${rules}}}else{var allowed=${JSON.stringify([...UI_LOCALES])};if(allowed.indexOf(l)<0)l=${JSON.stringify(DEFAULT_UI_LOCALE)}}document.documentElement.lang=l}catch(e){}})();`;
+  return `(function(){try{var p=localStorage.getItem(${JSON.stringify(UI_LOCALE_STORAGE_KEY)})||"system";var l=p;if(p==="system"){var a=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language];l=${JSON.stringify(DEFAULT_UI_LOCALE)};for(var i=0;i<a.length;i++){var v=(a[i]||"").toLowerCase().replace(/_/g,"-");${rules}}}else{var allowed=${JSON.stringify([...UI_LOCALES])};if(allowed.indexOf(l)<0)l=${JSON.stringify(DEFAULT_UI_LOCALE)}}var d=document.documentElement;d.lang=l;d.dir=${JSON.stringify(rtl)}.indexOf(l)<0?"ltr":"rtl"}catch(e){}})();`;
 }
 
 export function nsisInstallerLanguages(): string[] {

@@ -272,6 +272,18 @@ export async function saveNativeExport(
   fail(res, en["error.exportSave"]);
 }
 
+/** Save several renders into one folder the user picks; null if they cancel. */
+export async function saveNativeExports(
+  outputIds: string[],
+  names: string[],
+  title: string
+): Promise<{ dir: string; names: string[] } | null> {
+  const res = await requireBridge().saveExports(outputIds, names, title);
+  if (res.ok) return { dir: res.dir, names: res.names };
+  if (res.code === "cancelled") return null;
+  fail(res, en["error.exportSave"]);
+}
+
 export async function revealNativeExport(outputId: string): Promise<void> {
   await bridge()?.revealExport(outputId);
 }

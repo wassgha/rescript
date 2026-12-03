@@ -114,7 +114,7 @@ function RecentProjects({
           const opening = busyId === p.id;
           return (
             <li key={p.id}>
-              <div className="flex items-center gap-1 pr-1">
+              <div className="flex items-center gap-1 pe-1">
                 <button
                   type="button"
                   disabled={busyId !== null}
@@ -281,14 +281,14 @@ export default function UploadScreen({
                     priority
                     className="rounded-sm border border-zinc-200 dark:border-zinc-700"
                   />
-                  <p className="ml-2 text-[15px] font-medium text-zinc-800 dark:text-zinc-100">
+                  <p className="ms-2 text-[15px] font-medium text-zinc-800 dark:text-zinc-100">
                     Rescript
                   </p>
                 </div>
               </a>
               <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                 <SettingsMenu />
-                <div className="h-5 w-px bg-zinc-200 dark:bg-zinc-700 mr-1" />
+                <div className="h-5 w-px bg-zinc-200 dark:bg-zinc-700 me-1" />
                 <ModelSelector groupLabel={t("model.transcriptSource")}>
                   {MODEL_ORDER.map((id) => (
                     <ModelOption key={id} id={id} />

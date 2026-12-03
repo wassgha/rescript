@@ -15,6 +15,7 @@ import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import { PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { speakerLabel } from "@/lib/speakers";
 import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
+import { transcriptDirection } from "@/lib/textDirection";
 import {
   buildTranscriptText,
   wordIdAtCaret,
@@ -50,6 +51,7 @@ export default function TranscriptTextLayer({
   const words = useEditorStore((s) => s.words);
   const speakers = useEditorStore((s) => s.speakers);
   const hintId = useId();
+  const textDir = useMemo(() => transcriptDirection(words), [words]);
 
   const { text, segments } = useMemo(
     () =>
@@ -224,6 +226,7 @@ export default function TranscriptTextLayer({
       <textarea
         ref={ref}
         data-transcript-text
+        dir={textDir}
         value={text}
         // Edits are intercepted in beforeinput; React restores the value if
         // anything (e.g. IME composition) slips through.

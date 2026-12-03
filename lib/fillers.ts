@@ -53,6 +53,13 @@ const FILLER_WORDS = new Set([
   "ãhm",
   "éh",
   "éhh",
+  // Persian (hesitation sounds only; discourse words like «خب» are kept)
+  "اِ",
+  "اِم",
+  "اِمم",
+  "اوم",
+  "اومم",
+  "اوممم",
   // Chinese
   "嗯",
   "嗯嗯",
@@ -72,9 +79,12 @@ const FILLER_WORDS = new Set([
   "uh-huh",
 ]);
 
-/** Normalize a transcript token for matching: lowercase, strip punctuation. */
+/**
+ * Normalize a transcript token for matching: lowercase, strip punctuation.
+ * Trailing combining marks are kept, so Persian «اِ» doesn't fold to bare «ا».
+ */
 function normalize(text: string): string {
-  return text.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}-]+$/gu, "");
+  return text.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}-]+$/gu, "");
 }
 
 export function isFillerWord(text: string): boolean {

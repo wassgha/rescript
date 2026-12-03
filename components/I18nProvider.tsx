@@ -17,6 +17,7 @@ import {
   translate,
   UI_LOCALE_META,
   UI_LOCALE_STORAGE_KEY,
+  uiLocaleDir,
   type MessageKey,
   type Translate,
   type UiLocale,
@@ -60,6 +61,7 @@ export default function I18nProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = UI_LOCALE_META[locale].htmlLang;
+    document.documentElement.dir = uiLocaleDir(locale);
     document.title = translate(locale, "app.title");
     window.rescriptDesktop?.setUiLocale(locale);
   }, [locale]);

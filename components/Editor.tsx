@@ -265,15 +265,18 @@ export default function Editor() {
   // three-pane editor takes over (and shrinks back on "start over").
   // Cover the swap with a brief overlay so the layout reflow isn't visible
   // while the window animates between sizes.
+  // Keyed on idle-ness, not status: a status change inside the overlay window
+  // (a short file leaves "preparing" in well under 380 ms) used to re-run this,
+  // cancel the hide timer and return early — leaving the overlay up for good.
+  const idle = status === "idle";
   useEffect(() => {
-    const idle = status === "idle";
     window.rescriptDesktop?.setWindowMode(idle ? "compact" : "expanded");
     if (!isElectron || wasIdle.current === idle) return;
     wasIdle.current = idle;
     setModeTransitioning(true);
     const timer = window.setTimeout(() => setModeTransitioning(false), WINDOW_MODE_OVERLAY_MS);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [idle]);
 
   // Global shortcuts: space = play/pause, ⌘Z / ⇧⌘Z = undo / redo, S = split,
   // Delete/Backspace = delete selected clip or restore selected cut / cut words.
@@ -287,6 +290,8 @@ export default function Editor() {
         e.preventDefault();
         e.stopPropagation();
         s.togglePlayback();
+      } else if (e.key === "Escape" && s.timelineRange && !s.exportOpen) {
+        s.setTimelineRange(null);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) s.redo();
@@ -309,9 +314,16 @@ export default function Editor() {
         s.status === "ready" &&
         !s.exportOpen
       ) {
+        // Clip-list item picked → take it off the list (the edit is untouched).
         // Cut region selected → restore it (also covers cut words clicked on
         // the timeline, which select their cut). Kept words → cut them. Clip
         // selected with no words → delete the clip.
+        if (s.selectedClipListId != null) {
+          e.preventDefault();
+          e.stopPropagation();
+          s.removeFromClipList(s.selectedClipListId);
+          return;
+        }
         if (s.selectedCutIndex != null) {
           e.preventDefault();
           e.stopPropagation();
@@ -386,7 +398,7 @@ export default function Editor() {
               title={t("editor.undo")}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             >
-              <Undo2 size={16} />
+              <Undo2 size={16} className="rtl:-scale-x-100" />
             </button>
             <button
               onClick={redo}
@@ -394,13 +406,13 @@ export default function Editor() {
               title={t("editor.redo")}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             >
-              <Redo2 size={16} />
+              <Redo2 size={16} className="rtl:-scale-x-100" />
             </button>
             <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
             <button
               onClick={() => setExportOpen(true)}
               disabled={status !== "ready" && status !== "exporting"}
-              className="flex ml-1 h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition hover:bg-zinc-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              className="flex ms-1 h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition hover:bg-zinc-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
             >
               <Download size={14} />
               {t("editor.export")}

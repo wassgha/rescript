@@ -328,6 +328,28 @@ const sample: Word[] = [
 }
 
 {
+  // Persian: «؟» ends a sentence, and DOCX marks RTL turns as bidi paragraphs.
+  const words: Word[] = [
+    { id: 0, text: "سلام", start: 0, end: 0.4, speaker: 0, deleted: false },
+    { id: 1, text: "دنیا.", start: 0.4, end: 0.8, speaker: 0, deleted: false },
+    { id: 2, text: "حالت", start: 0.9, end: 1.2, speaker: 0, deleted: false },
+    { id: 3, text: "چطوره؟", start: 1.2, end: 1.6, speaker: 0, deleted: false },
+    { id: 4, text: "خوبم", start: 1.7, end: 2.0, speaker: 0, deleted: false },
+  ];
+  const srt = serializeTranscript(words, "srt", { editedTimeline: false, duration: 5 });
+  const cues = srt.trim().split(/\n\n+/);
+  assert(cues.length === 3, `persian sentence cues: ${cues.length}\n${srt}`);
+  assert(cues[1].includes("حالت چطوره؟"), `persian question cue\n${srt}`);
+
+  const fa = new TextDecoder().decode(serializeTranscriptBinary(words, "docx", { duration: 5 }));
+  assert(fa.includes("<w:bidi/>") && fa.includes("<w:rtl/>"), "persian docx is rtl");
+  assert(fa.includes("سلام دنیا."), "persian docx keeps text");
+  const enDocx = new TextDecoder().decode(serializeTranscriptBinary(sample, "docx", { duration: 10 }));
+  assert(!enDocx.includes("<w:bidi/>"), "english docx stays ltr");
+  console.log("persian cues + rtl docx: ok");
+}
+
+{
   // Continuous speech without long pauses must not become one huge cue.
   const words: Word[] = [];
   for (let i = 0; i < 80; i++) {

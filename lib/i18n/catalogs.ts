@@ -7,6 +7,7 @@ import { ja } from "./messages/ja";
 import { ko } from "./messages/ko";
 import { pt } from "./messages/pt";
 import { it } from "./messages/it";
+import { fa } from "./messages/fa";
 import { zhCN } from "./messages/zh-CN";
 import { zhTW } from "./messages/zh-TW";
 import type { UiLocale } from "./locales";
@@ -25,4 +26,5 @@ export const catalogs: Record<UiLocale, MessageCatalog> = {
   de,
   pt,
   it,
+  fa,
 };

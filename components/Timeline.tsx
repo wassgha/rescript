@@ -16,9 +16,11 @@ import {
   Merge,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   SquareSplitHorizontal,
   Trash2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -33,8 +35,10 @@ import {
   getKeepRanges,
   isWordCutOut,
   originalToEdited,
+  PLAYHEAD_EPSILON_S,
   trimEdgeBounds,
 } from "@/lib/edits";
+import { MIN_CLIP_S } from "@/lib/exportParts";
 import type { ClipSegment, Word } from "@/lib/types";
 import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import { VAD_SAMPLE_RATE } from "@/lib/vad";
@@ -42,6 +46,7 @@ import { peakBetween } from "@/lib/waveform";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
 import { useI18n } from "./I18nProvider";
+import ClipListMenu from "./ClipListMenu";
 
 const RULER_H = 18;
 const WORDBAR_H = 28;
@@ -61,6 +66,10 @@ const SPLIT_HOVER_PX = 10;
 /** Inset + radius for selected clip/cut outlines (`rounded-sm` ≈ 2px). */
 const SELECTION_INSET = 2;
 const SELECTION_RADIUS = 2;
+/** Lane under the waveform that shows the clip list (only when it has items). */
+const CLIP_LANE_H = 22;
+/** Pointer travel (px) that turns a waveform click into a range selection. */
+const RANGE_DRAG_PX = 4;
 
 /** Canvas path for a rounded rect (used to keep cut fills inside the selection ring). */
 function roundRectPath(
@@ -93,7 +102,11 @@ type DragKind =
    * moves); `lo`/`hi` bound it to this clip and the gap next to it, so an edge
    * can close a gap completely but never cross the neighbouring clip's handle.
    */
-  | { type: "trim"; edge: "in" | "out"; time: number; lo: number; hi: number };
+  | { type: "trim"; edge: "in" | "out"; time: number; lo: number; hi: number }
+  /** Dragging across the waveform: selects `anchor`…pointer once it has `moved`. */
+  | { type: "range"; anchor: number; startX: number; moved: boolean }
+  /** Moving one edge of a clip-list item. */
+  | { type: "clipEdge"; id: number; edge: "start" | "end" };
 
 export default function Timeline() {
   const { t } = useI18n();
@@ -107,6 +120,11 @@ export default function Timeline() {
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
   const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
   const status = useEditorStore((s) => s.status);
+  const clipList = useEditorStore((s) => s.clipList);
+  const selectedClipListId = useEditorStore((s) => s.selectedClipListId);
+  const timelineRange = useEditorStore((s) => s.timelineRange);
+  const playSource = useEditorStore((s) => (s.playing ? s.playSource : null));
+  const laneH = clipList.length > 0 ? CLIP_LANE_H : 0;
 
   const cuts = useCutRanges();
   const keeps = useMemo(() => getKeepRanges(cuts, duration), [cuts, duration]);
@@ -132,6 +150,12 @@ export default function Timeline() {
 
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
+  /**
+   * Height of the scroll area's content box: the outer height minus a
+   * horizontal scrollbar when one is showing (classic scrollbars take space).
+   * The lane is drawn against this so it lines up with the DOM bars in it.
+   */
+  const [contentH, setContentH] = useState(0);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [hoveredWordId, setHoveredWordId] = useState<number | null>(null);
@@ -184,11 +208,14 @@ export default function Timeline() {
   useEffect(() => {
     const el = outerRef.current;
     if (!el) return;
+    const scroller = scrollRef.current;
     const ro = new ResizeObserver(() => {
       setWidth(el.clientWidth);
       setHeight(el.clientHeight);
+      setContentH(scroller?.clientHeight ?? el.clientHeight);
     });
     ro.observe(el);
+    if (scroller) ro.observe(scroller);
     return () => ro.disconnect();
   }, []);
 
@@ -205,12 +232,19 @@ export default function Timeline() {
     ctx.clearRect(0, 0, width, height);
 
     const trackTop = RULER_H + WORDBAR_H;
-    const trackH = height - trackTop;
+    const laneTop = (contentH || height) - laneH;
+    const trackH = laneTop - trackTop;
     const midY = trackTop + trackH / 2;
 
     // Soft track wash
     ctx.fillStyle = dark ? "#09090b" : "#fafafa";
     ctx.fillRect(0, trackTop, width, trackH);
+    if (laneH > 0) {
+      ctx.fillStyle = dark ? "#18181b" : "#f4f4f5";
+      ctx.fillRect(0, laneTop, width, laneH);
+      ctx.fillStyle = dark ? "#27272a" : "#e4e4e7";
+      ctx.fillRect(0, laneTop, width, 1);
+    }
 
     // Ruler
     ctx.fillStyle = dark ? "#71717a" : "#a1a1aa";
@@ -325,27 +359,69 @@ export default function Timeline() {
     // Waveform. Drawn from the precomputed min/max envelope rather than the
     // decoded PCM — see lib/waveform.ts. peakBetween already clamps the
     // overshoot hot sources produce, so the bar cannot spill into the wordbar.
-    if (!waveform) return;
-    const samplesPerPx = VAD_SAMPLE_RATE / pps;
-    for (let x = 0; x < width; x++) {
-      const t = (scrollLeft + x) / pps;
-      if (t > duration) break;
-      const i0 = Math.floor(t * VAD_SAMPLE_RATE);
-      const peak = peakBetween(waveform, i0, Math.floor(i0 + samplesPerPx) + 1);
-      const inCut = cuts.some((c) => t >= c.start && t < c.end);
-      ctx.fillStyle = inCut ? "#fca5a5" : "#818cf8";
-      const h = Math.max(1, peak * trackH * WAVE_LANE_FILL);
-      ctx.fillRect(x, midY - h / 2, 1, h);
+    if (waveform) {
+      const samplesPerPx = VAD_SAMPLE_RATE / pps;
+      for (let x = 0; x < width; x++) {
+        const t = (scrollLeft + x) / pps;
+        if (t > duration) break;
+        const i0 = Math.floor(t * VAD_SAMPLE_RATE);
+        const peak = peakBetween(waveform, i0, Math.floor(i0 + samplesPerPx) + 1);
+        const inCut = cuts.some((c) => t >= c.start && t < c.end);
+        ctx.fillStyle = inCut ? "#fca5a5" : "#818cf8";
+        const h = Math.max(1, peak * trackH * WAVE_LANE_FILL);
+        ctx.fillRect(x, midY - h / 2, 1, h);
+      }
+    }
+
+    // Clip-list items: a green wash over the waveform with an edge line on
+    // each side, so the exact cut points are visible while it plays.
+    const band = (start: number, end: number, fill: string, edge: string) => {
+      const x0 = start * pps - scrollLeft;
+      const x1 = end * pps - scrollLeft;
+      if (x1 < 0 || x0 > width) return;
+      ctx.fillStyle = fill;
+      ctx.fillRect(x0, trackTop, x1 - x0, trackH);
+      ctx.fillStyle = edge;
+      ctx.fillRect(Math.round(x0), trackTop, 1.5, trackH + laneH);
+      ctx.fillRect(Math.round(x1) - 1.5, trackTop, 1.5, trackH + laneH);
+    };
+    for (const item of clipList) {
+      const selected = item.id === selectedClipListId;
+      band(
+        item.start,
+        item.end,
+        selected
+          ? dark
+            ? "rgba(16, 185, 129, 0.20)"
+            : "rgba(16, 185, 129, 0.14)"
+          : dark
+            ? "rgba(16, 185, 129, 0.08)"
+            : "rgba(16, 185, 129, 0.06)",
+        selected ? "rgba(16, 185, 129, 0.95)" : "rgba(16, 185, 129, 0.45)"
+      );
+    }
+    if (timelineRange) {
+      band(
+        timelineRange.start,
+        timelineRange.end,
+        dark ? "rgba(14, 165, 233, 0.22)" : "rgba(14, 165, 233, 0.16)",
+        "rgba(14, 165, 233, 0.9)"
+      );
     }
   }, [
     waveform,
     cuts,
     clips,
+    clipList,
+    selectedClipListId,
+    timelineRange,
+    laneH,
     duration,
     pps,
     scrollLeft,
     width,
     height,
+    contentH,
     selectedClipIndex,
     hoveredClipIndex,
     selectedCutIndex,
@@ -434,8 +510,15 @@ export default function Timeline() {
   }, []);
 
   const endDrag = useCallback(() => {
-    if (dragRef.current) {
-      useEditorStore.getState().endGesture();
+    const drag = dragRef.current;
+    if (drag) {
+      const store = useEditorStore.getState();
+      // A range too short to export is a slip of the mouse, not a selection.
+      const range = store.timelineRange;
+      if (drag.type === "range" && range && range.end - range.start < MIN_CLIP_S) {
+        store.setTimelineRange(null);
+      }
+      store.endGesture();
       dragRef.current = null;
       setDragging(false);
     }
@@ -489,8 +572,32 @@ export default function Timeline() {
         drag.time = next;
         return;
       }
+      if (drag.type === "range") {
+        if (!drag.moved && Math.abs(e.clientX - drag.startX) < RANGE_DRAG_PX) return;
+        drag.moved = true;
+        store.setTimelineRange({
+          start: Math.min(drag.anchor, t),
+          end: Math.max(drag.anchor, t),
+        });
+        return;
+      }
+      if (drag.type === "clipEdge") {
+        const item = store.clipList.find((c) => c.id === drag.id);
+        if (!item) return;
+        // The playhead follows the edge so the frame / word there is visible.
+        if (drag.edge === "start") {
+          const start = Math.max(0, Math.min(t, item.end - MIN_CLIP_S));
+          store.updateClipListItem(item.id, start, item.end);
+          seekTo(start);
+        } else {
+          const end = Math.min(duration, Math.max(t, item.start + MIN_CLIP_S));
+          store.updateClipListItem(item.id, item.start, end);
+          seekTo(end);
+        }
+        return;
+      }
     },
-    [clips, cuts, pps, seekTo, splits, timeFromClientX]
+    [clips, cuts, duration, pps, seekTo, splits, timeFromClientX]
   );
 
   const onPointerLeave = useCallback(() => {
@@ -517,6 +624,8 @@ export default function Timeline() {
       const clip = clips.find((c) => t >= c.start && t < c.end);
       const cutIdx = cuts.findIndex((c) => t >= c.start && t < c.end);
       const store = useEditorStore.getState();
+      store.setTimelineRange(null);
+      if (store.selectedClipListId != null) store.setSelectedClipListId(null);
       if (cutIdx >= 0) {
         store.setSelectedCutIndex(cutIdx);
         store.setSelectedWords([]);
@@ -525,7 +634,13 @@ export default function Timeline() {
         store.setSelectedCutIndex(null);
         store.setSelectedWords([]);
       }
-      dragRef.current = { type: "seek" };
+      // The ruler scrubs; dragging across the waveform selects a range.
+      const rect = e.currentTarget.getBoundingClientRect();
+      const y = e.clientY - rect.top;
+      dragRef.current =
+        y >= RULER_H + WORDBAR_H
+          ? { type: "range", anchor: t, startX: e.clientX, moved: false }
+          : { type: "seek" };
       setDragging(true);
       e.currentTarget.setPointerCapture(e.pointerId);
       seekTo(t);
@@ -550,6 +665,36 @@ export default function Timeline() {
     },
     []
   );
+
+  const startClipEdgeDrag = useCallback(
+    (e: ReactPointerEvent, id: number, edge: "start" | "end") => {
+      e.stopPropagation();
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      const store = useEditorStore.getState();
+      store.setSelectedClipListId(id);
+      store.setTimelineRange(null);
+      dragRef.current = { type: "clipEdge", id, edge };
+      setDragging(true);
+    },
+    []
+  );
+
+  // Bring a clip-list item into view when it is picked (from the transcript's
+  // ✂ button or the list), so its edges can be adjusted right away.
+  useEffect(() => {
+    if (selectedClipListId == null) return;
+    const item = useEditorStore
+      .getState()
+      .clipList.find((c) => c.id === selectedClipListId);
+    const el = scrollRef.current;
+    if (!item || !el) return;
+    const x0 = item.start * ppsRef.current;
+    const x1 = item.end * ppsRef.current;
+    if (x0 < el.scrollLeft || x1 > el.scrollLeft + widthRef.current) {
+      el.scrollLeft = Math.max(0, x0 - 48);
+    }
+  }, [selectedClipListId]);
 
   const startTrimDrag = useCallback(
     (e: ReactPointerEvent, clip: ClipSegment, edge: "in" | "out") => {
@@ -605,7 +750,9 @@ export default function Timeline() {
   const showHandles = pps >= HANDLE_VIS_PPS;
 
   return (
-    <footer className="flex h-48 shrink-0 flex-col border-t border-zinc-200 bg-white sm:h-52 dark:border-zinc-800 dark:bg-zinc-900">
+    // Time runs left-to-right in every UI language; the scroll and playhead
+    // math below also assumes LTR `scrollLeft`.
+    <footer dir="ltr" className="flex h-48 shrink-0 flex-col border-t border-zinc-200 bg-white sm:h-52 dark:border-zinc-800 dark:bg-zinc-900">
       {/* Mobile wraps the transport onto its own row; from `sm` up it is
           absolutely centred so it stays put as the side groups change width. */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-100 px-2.5 sm:h-10 sm:flex-nowrap dark:border-zinc-800">
@@ -758,6 +905,8 @@ export default function Timeline() {
             </kbd>
           </button>
 
+          <ClipListMenu disabled={!ready} />
+
           <div className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
 
           <div className="flex items-center gap-0.5">
@@ -813,7 +962,9 @@ export default function Timeline() {
           className="scrollbar-thin absolute inset-0 touch-none overflow-x-auto overflow-y-hidden select-none"
           style={{ cursor: dragging ? "col-resize" : "default" }}
         >
-          <div className="relative h-full" style={{ width: totalWidth }}>
+          {/* overflow-x-clip: handles poking past either end of the track must
+              not add a scrollbar, which shifts the lane mid-gesture. */}
+          <div className="relative h-full overflow-x-clip" style={{ width: totalWidth }}>
             {/* Split markers between touching clips — hover to reveal "join" */}
             {splits.map((b) => {
               const hovered = hoveredSplitId === b.id;
@@ -821,7 +972,7 @@ export default function Timeline() {
                 <div
                   key={`split-${b.id}`}
                   className="pointer-events-none absolute z-[8] flex -translate-x-1/2 justify-center items-center"
-                  style={{ left: b.time * pps, top: RULER_H + WORDBAR_H + 4, bottom: 0, width: 18 }}
+                  style={{ left: b.time * pps, top: RULER_H + WORDBAR_H + 4, bottom: laneH, width: 18 }}
                 >
                   {hovered && (
                     <button
@@ -851,7 +1002,7 @@ export default function Timeline() {
                     (cuts[selectedCutIndex].end - cuts[selectedCutIndex].start) * pps
                   ),
                   top: RULER_H + WORDBAR_H + SELECTION_INSET,
-                  bottom: SELECTION_INSET,
+                  bottom: SELECTION_INSET + laneH,
                 }}
               />
             )}
@@ -871,7 +1022,7 @@ export default function Timeline() {
                     style={{
                       left: clip.start * pps,
                       top: RULER_H + WORDBAR_H + 4,
-                      bottom: 4,
+                      bottom: 4 + laneH,
                       opacity: selected ? 1 : 0.7,
                     }}
                     title={t("timeline.trimStart")}
@@ -891,7 +1042,7 @@ export default function Timeline() {
                     style={{
                       left: clip.end * pps,
                       top: RULER_H + WORDBAR_H + 4,
-                      bottom: 4,
+                      bottom: 4 + laneH,
                       opacity: selected ? 1 : 0.7,
                     }}
                     title={t("timeline.trimEnd")}
@@ -911,13 +1062,147 @@ export default function Timeline() {
                         left: clip.start * pps,
                         width: Math.max(2, (clip.end - clip.start) * pps),
                         top: RULER_H + WORDBAR_H + SELECTION_INSET,
-                        bottom: SELECTION_INSET,
+                        bottom: SELECTION_INSET + laneH,
                       }}
                     />
                   )}
                 </div>
               );
             })}
+
+            {/* Clip list lane: one bar per item, edges draggable */}
+            {laneH > 0 &&
+              clipList.map((item, i) => {
+                const left = item.start * pps;
+                const barW = Math.max(6, (item.end - item.start) * pps);
+                const selected = item.id === selectedClipListId;
+                const source = `clip:${item.id}`;
+                const playingThis = playSource === source;
+                return (
+                  <div
+                    key={`cliplist-${item.id}`}
+                    data-tl-interactive
+                    className={`absolute z-[7] flex items-center rounded-md border text-[10px] leading-none ${
+                      selected
+                        ? "border-emerald-500 bg-emerald-100 text-emerald-900 shadow-[0_0_0_2px_rgba(16,185,129,0.2)] dark:border-emerald-400 dark:bg-emerald-900/80 dark:text-emerald-50"
+                        : "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-200"
+                    }`}
+                    style={{ left, width: barW, bottom: 3, height: laneH - 6 }}
+                    title={`${item.label} · ${formatTime(item.start)} – ${formatTime(item.end)}`}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      const store = useEditorStore.getState();
+                      store.setSelectedClipListId(item.id);
+                      store.setTimelineRange(null);
+                      seekTo(item.start);
+                    }}
+                  >
+                    {barW > 40 && (
+                      <button
+                        type="button"
+                        title={t(playingThis ? "clips.pause" : "clips.play")}
+                        aria-label={t(playingThis ? "clips.pause" : "clips.play")}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          const store = useEditorStore.getState();
+                          store.setSelectedClipListId(item.id);
+                          if (playingThis) store.pausePlayback();
+                          else
+                            store.playFrom(item.start + PLAYHEAD_EPSILON_S, {
+                              source,
+                              stopAt: item.end,
+                            });
+                        }}
+                        className="ms-2 flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-emerald-200 dark:hover:bg-emerald-800"
+                      >
+                        {playingThis ? <Pause size={9} /> : <Play size={9} />}
+                      </button>
+                    )}
+                    <span dir="auto" className="pointer-events-none min-w-0 flex-1 truncate px-1.5 text-left">
+                      {i + 1}. {item.label}
+                    </span>
+                    {/* Edge grips reach a little above the bar so they're easy to grab. */}
+                    <span
+                      data-tl-interactive
+                      title={t("clips.dragStart")}
+                      onPointerDown={(e) => startClipEdgeDrag(e, item.id, "start")}
+                      className="absolute -top-1.5 bottom-0 -left-1.5 z-10 flex w-3 cursor-ew-resize justify-center"
+                    >
+                      <span className="w-1 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                    </span>
+                    <span
+                      data-tl-interactive
+                      title={t("clips.dragEnd")}
+                      onPointerDown={(e) => startClipEdgeDrag(e, item.id, "end")}
+                      className="absolute -top-1.5 bottom-0 -right-1.5 z-10 flex w-3 cursor-ew-resize justify-center"
+                    >
+                      <span className="w-1 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                    </span>
+                  </div>
+                );
+              })}
+
+            {/* Range dragged across the waveform → play it or add it to the clip list */}
+            {timelineRange && !dragging && (
+              <div
+                data-tl-interactive
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute z-[9] flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-lg border border-sky-200 bg-white/95 p-0.5 text-xs shadow-md shadow-zinc-900/10 backdrop-blur-sm dark:border-sky-800 dark:bg-zinc-900/95"
+                style={{
+                  left: Math.min(
+                    Math.max(
+                      ((timelineRange.start + timelineRange.end) / 2) * pps,
+                      scrollLeft + 120
+                    ),
+                    scrollLeft + width - 120
+                  ),
+                  top: RULER_H + WORDBAR_H + 6,
+                }}
+              >
+                <button
+                  type="button"
+                  title={t(playSource === "range" ? "clips.pause" : "clips.playSelection")}
+                  aria-label={t(playSource === "range" ? "clips.pause" : "clips.playSelection")}
+                  onClick={() => {
+                    const store = useEditorStore.getState();
+                    if (playSource === "range") store.pausePlayback();
+                    else
+                      store.playFrom(timelineRange.start + PLAYHEAD_EPSILON_S, {
+                        source: "range",
+                        stopAt: timelineRange.end,
+                      });
+                  }}
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                >
+                  {playSource === "range" ? <Pause size={12} /> : <Play size={12} />}
+                </button>
+                <span className="px-1 font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {formatTime(timelineRange.end - timelineRange.start)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const store = useEditorStore.getState();
+                    store.addToClipList(timelineRange, t("clips.selection"));
+                    store.setTimelineRange(null);
+                  }}
+                  className="flex h-6 cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-2 font-medium text-white transition hover:bg-emerald-700 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400"
+                >
+                  <Plus size={12} />
+                  {t("clips.add")}
+                </button>
+                <button
+                  type="button"
+                  title={t("clips.clearSelection")}
+                  aria-label={t("clips.clearSelection")}
+                  onClick={() => useEditorStore.getState().setTimelineRange(null)}
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
 
             {/* Wordbar chips */}
             {visibleWords.map((w) => {
@@ -1053,7 +1338,9 @@ export default function Timeline() {
         )}
 
         {pps < SMALL_PPS && ready && (
-          <div className="pointer-events-none absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-zinc-900/70 px-2.5 py-1 text-[10px] text-white/90 backdrop-blur-sm transition-opacity dark:bg-zinc-100/80 dark:text-zinc-900">
+          <div
+            style={{ bottom: laneH + 8 }}
+            className="pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full bg-zinc-900/70 px-2.5 py-1 text-[10px] text-white/90 backdrop-blur-sm transition-opacity dark:bg-zinc-100/80 dark:text-zinc-900">
             {t("timeline.scrollZoom")}
           </div>
         )}

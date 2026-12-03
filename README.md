@@ -55,6 +55,7 @@ builds auto-update from GitHub Releases. Prefer the browser? Use the
 | App | [Next.js](https://nextjs.org) + React + TypeScript + Tailwind |
 | Desktop | [Electron](https://www.electronjs.org/) + [electron-builder](https://www.electron.build/) (auto-update from GitHub Releases) |
 | Transcription | [transformers.js](https://github.com/huggingface/transformers.js) running [`whisper-base_timestamped`](https://huggingface.co/onnx-community/whisper-base_timestamped) or [`whisper-small_timestamped`](https://huggingface.co/onnx-community/whisper-small_timestamped) (WebGPU with WASM fallback) in a Web Worker |
+| Persian transcription | [`whisper-large-v3-turbo-persian`](https://huggingface.co/givia/whisper-large-v3-turbo-persian) by givia ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), loaded as the quantized ONNX build [`mehrshadjavid/whisper-large-v3-turbo-persian-ONNX`](https://huggingface.co/mehrshadjavid/whisper-large-v3-turbo-persian-ONNX) (format conversion and 4-bit quantization; weights otherwise unchanged) |
 | Speaker labels | [`pyannote-segmentation-3.0`](https://huggingface.co/onnx-community/pyannote-segmentation-3.0) (ONNX) |
 | Media processing | [ffmpeg.wasm](https://ffmpegwasm.netlify.app/) (multi-threaded) for audio extraction and export |
 | State | zustand |

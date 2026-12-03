@@ -36,12 +36,14 @@ import {
   getKeepRanges,
   isWordCutOut,
   mapSplitsToWords,
+  PLAYHEAD_EPSILON_S,
 } from "@/lib/edits";
 import { useTranscriptSelection } from "@/hooks/useTranscriptSelection";
 import { useTranscriptPlayheadFollow } from "@/hooks/useTranscriptPlayheadFollow";
 import { useWordAnchorFloating } from "@/hooks/useWordAnchorFloating";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
+import { transcriptDirection } from "@/lib/textDirection";
 import { isTypingTarget } from "@/lib/keyboard";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
@@ -112,6 +114,11 @@ const SplitMarker = memo(function SplitMarker({
     </button>
   );
 });
+
+/** A speaker turn's span in original time: first word start → last word end. */
+function turnRangeOf(words: readonly Word[]): { start: number; end: number } {
+  return { start: words[0].start, end: words[words.length - 1].end };
+}
 
 export default function TranscriptPanel() {
   const { t } = useI18n();
@@ -191,13 +198,16 @@ export default function TranscriptPanel() {
     activeWordId,
   });
 
-  // Clicking a word seeks — resume following so playback stays in view.
+  // Clicking a word seeks and plays from it — resume following so playback
+  // stays in view. A deleted word only seeks: the preview skips cuts, so
+  // playing would jump straight past it.
   const onWordClick = useCallback(
     (word: Word, el: HTMLElement) => {
       resumeFollowPlayhead();
-      handleWordClick(word, el);
+      if (!handleWordClick(word, el) || cutOutIds.has(word.id)) return;
+      useEditorStore.getState().playFrom(word.start + PLAYHEAD_EPSILON_S);
     },
-    [handleWordClick, resumeFollowPlayhead]
+    [handleWordClick, resumeFollowPlayhead, cutOutIds]
   );
 
   const toolbarOpen = !!(selection && !correcting && !assigningSpeaker);
@@ -220,6 +230,7 @@ export default function TranscriptPanel() {
     });
 
   const turns = useMemo(() => groupWordsBySpeaker(words), [words]);
+  const textDir = useMemo(() => transcriptDirection(words), [words]);
 
   const deletedCount = useMemo(() => cutOutIds.size, [cutOutIds]);
   const handleImportTranscript = useCallback(
@@ -364,7 +375,7 @@ export default function TranscriptPanel() {
         <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
           {t("transcript.header")}
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ms-auto flex items-center gap-2">
           {deletedCount > 0 && (
             <span className="rounded-md bg-red-50 px-2 py-0.5 text-[9px] font-medium text-red-600 line-clamp-1 line-through dark:bg-red-950/40 dark:text-red-400">
               {t(
@@ -426,7 +437,7 @@ export default function TranscriptPanel() {
                   <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200">{localizeRuntimeMessage(progress.message, t)}</p>
                   {progress.value !== null && (
                     <>
-                      <div className="ml-auto w-[100px] h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+                      <div className="ms-auto w-[100px] h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
                         <div
                           className="h-full rounded-full bg-neutral-500 transition-[width] duration-300 dark:bg-neutral-400"
                           style={{ width: `${progress.value * 100}%` }}
@@ -440,9 +451,9 @@ export default function TranscriptPanel() {
                 </div>
               </div>
               {partialText && (
-                <p className="text-[15px] leading-8 text-zinc-400 dark:text-zinc-500">
+                <p dir="auto" className="text-[15px] leading-8 text-zinc-400 dark:text-zinc-500">
                   {partialText}
-                  <span className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-neutral-500 align-middle" />
+                  <span className="ms-0.5 inline-block h-4 w-0.5 animate-pulse bg-neutral-500 align-middle" />
                 </p>
               )}
             </div>
@@ -461,7 +472,7 @@ export default function TranscriptPanel() {
           )}
 
           {status === "ready" && (
-            <div className="transcript-words selection:bg-transparent">
+            <div dir={textDir} className="transcript-words selection:bg-transparent">
               {turns.map((turn) => {
                 const visible = showDeleted
                   ? turn.words
@@ -469,6 +480,8 @@ export default function TranscriptPanel() {
                 if (visible.length === 0) return null;
                 // First turn in the full word list has no previous speaker to borrow from.
                 const canMove = turn.words[0].id !== words[0]?.id;
+                // Play from the turn's first word that survives the edit.
+                const firstKept = visible.find((w) => !cutOutIds.has(w.id));
                 return (
                   <div key={`${turn.speaker}-${turn.words[0].id}`} className="mb-7">
                     <SpeakerLabel
@@ -476,6 +489,10 @@ export default function TranscriptPanel() {
                       turnWordIds={turn.words.map((w) => w.id)}
                       turnStartWordId={turn.words[0].id}
                       canMove={canMove}
+                      playFrom={
+                        firstKept ? firstKept.start + PLAYHEAD_EPSILON_S : undefined
+                      }
+                      turnRange={turnRangeOf(turn.words)}
                     />
                     <p className="select-text text-[15px] leading-8">
                       {visible.map((w) => {

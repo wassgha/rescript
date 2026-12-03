@@ -54,6 +54,13 @@ export default function MediaPreview() {
               t = target;
             }
           }
+          // Previewing one clip-list item: stop at its end.
+          const stopAt = useEditorStore.getState().playStopAt;
+          if (stopAt != null && t >= stopAt) {
+            media.pause();
+            media.currentTime = stopAt;
+            t = stopAt;
+          }
         }
         const prev = useEditorStore.getState().currentTime;
         if (Math.abs(prev - t) > 0.005) setCurrentTime(t);

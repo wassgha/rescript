@@ -27,6 +27,7 @@ export {
   matchUiLocale,
   nsisInstallerLanguages,
   resolveUiLocale,
+  uiLocaleDir,
   type UiLocale,
   type UiLocaleMeta,
   type UiLocalePreference,
