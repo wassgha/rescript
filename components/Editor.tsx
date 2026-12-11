@@ -144,8 +144,9 @@ export default function Editor() {
   const redo = useEditorStore((s) => s.redo);
   const setExportOpen = useEditorStore((s) => s.setExportOpen);
 
+  const idle = status === "idle";
   const [modeTransitioning, setModeTransitioning] = useState(false);
-  const wasIdle = useRef(status === "idle");
+  const wasIdle = useRef(idle);
 
   // File › Open Project… reaches the same picker the upload screen uses, from
   // anywhere in the app.
@@ -264,16 +265,17 @@ export default function Editor() {
   // The desktop shell opens as a small upload window and grows once the
   // three-pane editor takes over (and shrinks back on "start over").
   // Cover the swap with a brief overlay so the layout reflow isn't visible
-  // while the window animates between sizes.
+  // while the window animates between sizes. Keyed on `idle`, not `status`:
+  // a quick preparing -> ready step (a restored project) would otherwise run
+  // the cleanup, cancel the timer, and leave the overlay up for good.
   useEffect(() => {
-    const idle = status === "idle";
     window.rescriptDesktop?.setWindowMode(idle ? "compact" : "expanded");
     if (!isElectron || wasIdle.current === idle) return;
     wasIdle.current = idle;
     setModeTransitioning(true);
     const timer = window.setTimeout(() => setModeTransitioning(false), WINDOW_MODE_OVERLAY_MS);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [idle]);
 
   // Global shortcuts: space = play/pause, ⌘Z / ⇧⌘Z = undo / redo, S = split,
   // Delete/Backspace = delete selected clip or restore selected cut / cut words.
