@@ -6,11 +6,11 @@ import { isModelId } from "@/lib/models";
 import { reportError } from "@/lib/sentry";
 import { useEditorStore } from "@/lib/store";
 import { trackEvent } from "@/lib/telemetry";
-import type { WorkerResponse } from "@/lib/types";
+import type { Word, WorkerRequest, WorkerResponse } from "@/lib/types";
 
 let activeWorker: Worker | null = null;
 
-/** Stop an in-flight ASR job (e.g. after importing a transcript). */
+/** Stop an in-flight ASR or diarization job (e.g. after importing a transcript). */
 export function cancelTranscription() {
   activeWorker?.terminate();
   activeWorker = null;
@@ -35,6 +35,7 @@ export function useTranscriber() {
     }
     const model = store.source;
     const transcriptLanguage = store.transcriptLanguage;
+    const speakerCount = store.speakerCount;
     store.setStatus("transcribing");
     store.setProgress({ message: en["progress.loadingSpeechModel"], value: null });
 
@@ -103,11 +104,83 @@ export function useTranscriber() {
     // waveform draws from the envelope the store built in setAudio — and on a
     // long recording the copy this replaces was hundreds of megabytes held for
     // the length of the run.
-    workerRef.current.postMessage(
-      { audio, duration, model, language: transcriptLanguage },
-      [audio.buffer]
-    );
+    const payload: WorkerRequest = {
+      mode: "transcribe",
+      audio,
+      duration,
+      model,
+      language: transcriptLanguage,
+      speakerCount,
+    };
+    workerRef.current.postMessage(payload, [audio.buffer]);
   }, []);
 
-  return { transcribe, cancel: cancelTranscription };
+  const redetectSpeakers = useCallback(
+    (audio: Float32Array, duration: number, words: Word[]) => {
+      const store = useEditorStore.getState();
+      const speakerCount = store.speakerCount;
+      const expectedWordsRef = words;
+      store.setStatus("transcribing");
+      store.setProgress({ message: en["progress.speakers"], value: 0 });
+
+      cancelTranscription();
+      workerRef.current = new Worker(
+        new URL("../workers/transcription.worker.ts", import.meta.url),
+        { type: "module" }
+      );
+      activeWorker = workerRef.current;
+
+      const finishReady = () => {
+        const s = useEditorStore.getState();
+        s.setStatus("ready");
+        s.setProgress({ message: "", value: null });
+        cancelTranscription();
+        workerRef.current = null;
+      };
+
+      workerRef.current.onmessage = (event: MessageEvent<WorkerResponse>) => {
+        const s = useEditorStore.getState();
+        const msg = event.data;
+        switch (msg.type) {
+          case "progress":
+            s.setProgress({ message: msg.message, value: msg.value });
+            break;
+          case "speakers":
+            // Only apply if the transcript wasn't replaced underneath us.
+            if (s.words === expectedWordsRef) {
+              s.applyDetectedSpeakers(msg.speakers);
+            }
+            finishReady();
+            break;
+          case "error":
+            console.warn("Speaker re-detection failed:", msg.message);
+            if (msg.cause !== "network") {
+              reportError(new Error(msg.message), "diarization");
+            }
+            finishReady();
+            break;
+        }
+      };
+      workerRef.current.onerror = (err) => {
+        console.warn("Speaker re-detection worker crashed:", err.message);
+        reportError(
+          new Error(err.message || en["error.workerCrashed"]),
+          "diarization-worker"
+        );
+        finishReady();
+      };
+
+      const payload: WorkerRequest = {
+        mode: "diarize",
+        audio,
+        duration,
+        words,
+        speakerCount,
+      };
+      workerRef.current.postMessage(payload, [audio.buffer]);
+    },
+    []
+  );
+
+  return { transcribe, redetectSpeakers, cancel: cancelTranscription };
 }
