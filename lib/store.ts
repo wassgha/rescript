@@ -36,6 +36,12 @@ import {
   saveTranscriptLanguagePreference,
   type TranscriptLanguage,
 } from "./languages";
+import {
+  isSpeakerCountPreference,
+  loadSpeakerCountPreference,
+  saveSpeakerCountPreference,
+  type SpeakerCountPreference,
+} from "./diarize";
 import { en } from "@/lib/i18n/messages/en";
 import { detectMediaKind, type MediaKind } from "./media";
 import { buildWaveformPeaks, type WaveformPeaks } from "./waveform";
@@ -120,6 +126,8 @@ interface EditorState {
   source: TranscriptSource;
   /** Language hint sent to Whisper when transcribing (Parakeet auto-detects). */
   transcriptLanguage: TranscriptLanguage;
+  /** Expected speaker count for diarization (`null` = Auto, `1..6` = upper bound). */
+  speakerCount: SpeakerCountPreference;
   /**
    * Caption file parsed on the upload screen when source is "import".
    * Cleared when switching back to a speech model or after media loads.
@@ -190,6 +198,7 @@ interface EditorState {
   removeProject: (id: string) => Promise<void>;
   setSource: (s: TranscriptSource) => void;
   setTranscriptLanguage: (language: TranscriptLanguage) => void;
+  setSpeakerCount: (count: SpeakerCountPreference) => void;
   setPendingTranscript: (t: PendingTranscript | null) => void;
   setDuration: (d: number) => void;
   /**
@@ -208,6 +217,10 @@ interface EditorState {
    * Used when the user brings their own SRT/VTT/JSON instead of Whisper.
    */
   importWords: (words: Word[], speakers?: SpeakerInfo[]) => void;
+  /** Update per-word speaker ids in place while preserving edits, cuts, and splits. */
+  applyDetectedSpeakers: (speakerIds: number[]) => void;
+  /** Reset pipeline flags for an in-editor re-transcription run. */
+  prepareRetranscribe: () => void;
   /** Rename a speaker everywhere it appears. */
   renameSpeaker: (id: number, name: string) => void;
   /** Create a new speaker; returns its id (or -1 if unchanged). */
@@ -371,6 +384,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   hasAudio: false,
   source: "base",
   transcriptLanguage: DEFAULT_TRANSCRIPT_LANGUAGE,
+  speakerCount: null,
   pendingTranscript: null,
   projectId: null,
   skipTranscription: false,
@@ -485,6 +499,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       transcriptLanguage: isTranscriptLanguage(record.transcriptLanguage)
         ? record.transcriptLanguage
         : DEFAULT_TRANSCRIPT_LANGUAGE,
+      speakerCount: isSpeakerCountPreference(record.speakerCount)
+        ? record.speakerCount
+        : loadSpeakerCountPreference(),
       projectId: record.id,
       skipTranscription: true,
       pendingTranscript: null,
@@ -531,6 +548,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setTranscriptLanguage: (transcriptLanguage) => {
     saveTranscriptLanguagePreference(transcriptLanguage);
     set({ transcriptLanguage });
+  },
+  setSpeakerCount: (speakerCount) => {
+    saveSpeakerCountPreference(speakerCount);
+    set({ speakerCount });
+    if (get().status === "ready") bumpAutosave();
   },
   setPendingTranscript: (pendingTranscript) => set({ pendingTranscript }),
   setDuration: (duration) => {
@@ -593,6 +615,35 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       source: "import",
     });
     bumpAutosave();
+  },
+
+  applyDetectedSpeakers: (speakerIds) => {
+    const s = get();
+    if (s.words.length === 0 || speakerIds.length !== s.words.length) return;
+    let changed = false;
+    const nextWords = s.words.map((w, i) => {
+      const nextSpeaker = speakerIds[i] >= 0 ? speakerIds[i] : 0;
+      if (w.speaker !== nextSpeaker) changed = true;
+      return w.speaker === nextSpeaker ? w : { ...w, speaker: nextSpeaker };
+    });
+    const usedIds = new Set(nextWords.map((w) => w.speaker));
+    const retained = s.speakers.filter((sp) => usedIds.has(sp.id));
+    const nextSpeakers = speakersFromWords(nextWords, retained);
+    if (!changed && nextSpeakers.length === s.speakers.length) return;
+    pushEdit(get, set, {
+      words: nextWords,
+      speakers: nextSpeakers,
+    });
+  },
+
+  prepareRetranscribe: () => {
+    set({
+      skipTranscription: false,
+      status: "preparing",
+      progress: { message: en["progress.extractingAudio"], value: null },
+      partialText: "",
+      error: null,
+    });
   },
 
   renameSpeaker: (id, name) => {
@@ -1038,6 +1089,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       hasAudio: false,
       source: loadModelPreference(),
       transcriptLanguage: loadTranscriptLanguagePreference(),
+      speakerCount: loadSpeakerCountPreference(),
       pendingTranscript: null,
       projectId: null,
       skipTranscription: false,
@@ -1079,6 +1131,14 @@ export function hydrateTranscriptLanguagePreference() {
   const stored = loadTranscriptLanguagePreference();
   if (stored !== useEditorStore.getState().transcriptLanguage) {
     useEditorStore.setState({ transcriptLanguage: stored });
+  }
+}
+
+/** Apply the stored speaker-count preference after mount (avoids SSR/localStorage mismatch). */
+export function hydrateSpeakerCountPreference() {
+  const stored = loadSpeakerCountPreference();
+  if (stored !== useEditorStore.getState().speakerCount) {
+    useEditorStore.setState({ speakerCount: stored });
   }
 }
 

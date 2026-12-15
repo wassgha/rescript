@@ -31,6 +31,10 @@ import {
   type TranscriptLanguage,
 } from "@/lib/languages";
 import {
+  SPEAKER_COUNT_OPTIONS,
+  type SpeakerCountPreference,
+} from "@/lib/diarize";
+import {
   MODEL_ORDER,
   MODELS,
   isModelId,
@@ -39,6 +43,7 @@ import {
 import type { TranscriptSource } from "@/lib/source";
 import {
   hydrateModelPreference,
+  hydrateSpeakerCountPreference,
   hydrateTranscriptLanguagePreference,
   useEditorStore,
 } from "@/lib/store";
@@ -149,6 +154,7 @@ export default function ModelSelector({
   useEffect(() => {
     hydrateModelPreference();
     hydrateTranscriptLanguagePreference();
+    hydrateSpeakerCountPreference();
   }, []);
 
   const closeMenu = useCallback(() => {
@@ -338,6 +344,8 @@ export function ModelOption({
   onSelect,
   /** When false, a child owns the closed trigger via `useOptionTrigger`. */
   autoTrigger = true,
+  /** Keep the menu open after selecting (e.g. in-editor model switching before Re-transcribe). */
+  keepOpenOnSelect = false,
 }: {
   id: TranscriptSource;
   label?: string;
@@ -346,6 +354,7 @@ export function ModelOption({
   children?: ReactNode;
   onSelect?: (ctx: ModelOptionContextValue) => void;
   autoTrigger?: boolean;
+  keepOpenOnSelect?: boolean;
 }) {
   const selector = useSelectorCtx();
   const selected = selector.value === id;
@@ -373,7 +382,8 @@ export function ModelOption({
       return;
     }
     optionCtx.select();
-    optionCtx.closeMenu();
+    if (keepOpenOnSelect) optionCtx.keepMenuOpen();
+    else optionCtx.closeMenu();
   };
 
   return (
@@ -512,5 +522,91 @@ export function LanguageSection() {
         </div>
       </Popover>
     </div>
+  );
+}
+
+/** Expected speaker count selector (Auto or 1..6) inside the transcript-source menu. */
+export function SpeakersSection() {
+  const speakerCount = useEditorStore((s) => s.speakerCount);
+  const setSpeakerCount = useEditorStore((s) => s.setSpeakerCount);
+  const selector = useSelectorCtx();
+  const { t } = useI18n();
+
+  const pick = (value: SpeakerCountPreference) => {
+    setSpeakerCount(value);
+    selector.keepMenuOpen();
+  };
+
+  return (
+    <div className="px-2.5 pb-1.5 pt-1">
+      <p className="mb-1.5 text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
+        {t("model.speakers")}
+      </p>
+      <div
+        role="radiogroup"
+        aria-label={t("model.speakers")}
+        className="flex items-center gap-0.5"
+      >
+        {SPEAKER_COUNT_OPTIONS.map((option) => {
+          const active = speakerCount === option;
+          const label =
+            option === null ? t("model.speakersAuto") : String(option);
+          return (
+            <button
+              key={option === null ? "auto" : option}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => pick(option)}
+              className={`h-7 cursor-pointer rounded-md px-2 text-[12px] font-medium transition ${
+                active
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Clickable action row inside ModelSelector (e.g. Re-detect speakers, Re-transcribe). */
+export function ModelActionRow({
+  label,
+  meta,
+  icon: Icon,
+  disabled = false,
+  onClick,
+}: {
+  label: string;
+  meta?: string;
+  icon: IconComponent;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  const selector = useSelectorCtx();
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => {
+        selector.closeMenu();
+        onClick();
+      }}
+      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-zinc-700 transition cursor-pointer hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-300 dark:hover:bg-zinc-800/60"
+    >
+      <Icon size={15} className="shrink-0 text-zinc-400 dark:text-zinc-500" />
+      <span className="min-w-0 flex-1 text-[13px] font-medium leading-tight">
+        {label}
+      </span>
+      {meta && (
+        <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
+          {meta}
+        </span>
+      )}
+    </button>
   );
 }

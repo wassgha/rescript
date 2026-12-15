@@ -74,6 +74,7 @@ async function writeSnapshot() {
       manualCuts: s.manualCuts,
       sceneBoundaries: s.sceneBoundaries,
       speakers: s.speakers,
+      speakerCount: s.speakerCount,
       media: s.videoFile,
       mediaType: s.videoFile.type,
       ...(source

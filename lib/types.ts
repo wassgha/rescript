@@ -87,21 +87,33 @@ export type WorkerResponse =
   | { type: "progress"; message: string; value: number | null }
   | { type: "partial"; text: string }
   | { type: "complete"; words: Word[] }
+  | { type: "speakers"; speakers: number[] }
   /**
    * `cause` marks failures whose origin is the user's environment rather than
    * the app, so the main thread can skip crash reporting for them.
    */
   | { type: "error"; message: string; cause?: "network" };
 
-export interface WorkerRequest {
-  audio: Float32Array;
-  /** Total media duration in seconds (used for progress estimation). */
-  duration: number;
-  /** Which local speech model to use (see lib/models.ts). */
-  model: import("./models").ModelId;
-  /**
-   * Transcript language: conditions Whisper decoding, selects the CTC aligner,
-   * and is passed through for Parakeet alignment (Parakeet ASR still auto-detects).
-   */
-  language: import("./languages").TranscriptLanguage;
-}
+export type WorkerRequest =
+  | {
+      mode?: "transcribe";
+      audio: Float32Array;
+      /** Total media duration in seconds (used for progress estimation). */
+      duration: number;
+      /** Which local speech model to use (see lib/models.ts). */
+      model: import("./models").ModelId;
+      /**
+       * Transcript language: conditions Whisper decoding, selects the CTC aligner,
+       * and is passed through for Parakeet alignment (Parakeet ASR still auto-detects).
+       */
+      language: import("./languages").TranscriptLanguage;
+      /** Optional speaker count cap (`null` = Auto, `1..6` = fixed upper bound). */
+      speakerCount?: import("./diarize").SpeakerCountPreference;
+    }
+  | {
+      mode: "diarize";
+      audio: Float32Array;
+      duration: number;
+      words: Word[];
+      speakerCount?: import("./diarize").SpeakerCountPreference;
+    };

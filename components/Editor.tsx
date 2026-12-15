@@ -23,16 +23,18 @@ import TranscriptPanel from "./TranscriptPanel";
 import MediaPreview from "./MediaPreview";
 import Timeline from "./Timeline";
 import ExportDialog from "./ExportDialog";
-import { Download, Redo2, Undo2 } from "lucide-react";
+import { Download, Redo2, RefreshCw, Undo2, Users } from "lucide-react";
 import LogoLoader from "./LogoLoader";
 import SettingsMenu from "./SettingsMenu";
 import ModelSelector, {
   LanguageSection,
+  ModelActionRow,
   ModelOption,
   ModelOptionSeparator,
+  SpeakersSection,
 } from "./ModelSelector";
 import ImportTranscriptOption from "./ImportTranscriptOption";
-import { MODEL_ORDER } from "@/lib/models";
+import { isModelId, MODEL_ORDER, MODELS } from "@/lib/models";
 import { isTypingTarget } from "@/lib/keyboard";
 import { en } from "@/lib/i18n/messages/en";
 import { useI18n } from "./I18nProvider";
@@ -134,9 +136,12 @@ export default function Editor() {
   const { t } = useI18n();
   const status = useEditorStore((s) => s.status);
   const videoFile = useEditorStore((s) => s.videoFile);
+  const hasAudio = useEditorStore((s) => s.hasAudio);
+  const hasWords = useEditorStore((s) => s.words.length > 0);
+  const source = useEditorStore((s) => s.source);
   const skipTranscription = useEditorStore((s) => s.skipTranscription);
   const loadVideo = useEditorStore((s) => s.loadVideo);
-  const { transcribe } = useTranscriber();
+  const { transcribe, redetectSpeakers } = useTranscriber();
 
   const canUndo = useEditorStore((s) => s.past.length > 0);
   const canRedo = useEditorStore((s) => s.future.length > 0);
@@ -207,6 +212,106 @@ export default function Editor() {
   // a long-running window doesn't look churned.
   useEffect(() => startSessionReporting(), []);
 
+  const extractMediaAudio = useCallback(async (file: File) => {
+    const s = useEditorStore.getState();
+    // The desktop app extracts with native ffmpeg in the main process, so
+    // there is no wasm core to load (or to release afterwards).
+    if ((await activeMediaEngine()) === "wasm") {
+      s.setProgress({ message: en["progress.loadingMediaEngine"], value: null });
+      await getFFmpeg();
+    }
+    s.setProgress({ message: en["progress.extractingAudio"], value: null });
+    const audio = await extractAudio(file, (staging) => {
+      // A restored project whose original moved: its saved bytes are
+      // copied out for ffmpeg first, which takes a moment on big files.
+      s.setProgress({
+        message: en[staging ? "progress.preparingMedia" : "progress.extractingAudio"],
+        value: null,
+      });
+    });
+    // ffmpeg's gigabyte is pure overhead from here until the user exports,
+    // and holding it through model instantiation is what makes WebKit kill
+    // the tab. Export re-initialises it lazily from the HTTP cache. A no-op
+    // when nothing was loaded.
+    await releaseFFmpeg();
+    return audio;
+  }, []);
+
+  const handleRedetectSpeakers = useCallback(() => {
+    const s = useEditorStore.getState();
+    if (s.status !== "ready" || !s.videoFile || !s.hasAudio || s.words.length === 0) {
+      return;
+    }
+    if (s.speakerCount === 1) {
+      s.applyDetectedSpeakers(s.words.map(() => 0));
+      return;
+    }
+    const file = s.videoFile;
+    const words = s.words;
+    s.setStatus("preparing");
+    s.setProgress({ message: en["progress.extractingAudio"], value: null });
+    void (async () => {
+      try {
+        const audio = await extractMediaAudio(file);
+        if (!audio) {
+          useEditorStore.getState().setStatus("ready");
+          useEditorStore.getState().setProgress({ message: "", value: null });
+          return;
+        }
+        redetectSpeakers(audio, audio.length / VAD_SAMPLE_RATE, words);
+      } catch (err) {
+        console.error("Speaker re-detection failed:", err);
+        reportError(err, "diarization-pipeline");
+        const cur = useEditorStore.getState();
+        cur.setStatus("ready");
+        cur.setProgress({ message: "", value: null });
+      }
+    })();
+  }, [extractMediaAudio, redetectSpeakers]);
+
+  const handleRetranscribe = useCallback(() => {
+    const s = useEditorStore.getState();
+    if (
+      (s.status !== "ready" && s.status !== "error") ||
+      !s.videoFile ||
+      !s.hasAudio ||
+      !isModelId(s.source)
+    ) {
+      return;
+    }
+    if (
+      s.words.length > 0 &&
+      !confirm(t("model.retranscribeConfirm", { model: MODELS[s.source].label }))
+    ) {
+      return;
+    }
+    const file = s.videoFile;
+    s.prepareRetranscribe();
+    void (async () => {
+      try {
+        const audio = await extractMediaAudio(file);
+        if (!audio) {
+          const cur = useEditorStore.getState();
+          cur.setStatus("ready");
+          cur.setProgress({ message: "", value: null });
+          return;
+        }
+        transcribe(audio, audio.length / VAD_SAMPLE_RATE);
+      } catch (err) {
+        console.error("Re-transcription pipeline failed:", err);
+        const cur = useEditorStore.getState();
+        if (isNetworkError(err)) {
+          cur.setError(en["error.mediaEngineNetwork"]);
+          return;
+        }
+        reportError(err, "media-pipeline");
+        cur.setError(
+          err instanceof Error ? err.message : en["error.processFile"]
+        );
+      }
+    })();
+  }, [extractMediaAudio, t, transcribe]);
+
   // Processing pipeline: load ffmpeg -> extract audio -> (maybe) transcribe.
   // Restored projects already have words; they only need PCM for the waveform.
   const startedFor = useRef<File | null>(null);
@@ -217,27 +322,8 @@ export default function Editor() {
     (async () => {
       const s = useEditorStore.getState();
       try {
-        // The desktop app extracts with native ffmpeg in the main process, so
-        // there is no wasm core to load (or to release afterwards).
-        if ((await activeMediaEngine()) === "wasm") {
-          s.setProgress({ message: en["progress.loadingMediaEngine"], value: null });
-          await getFFmpeg();
-        }
-        s.setProgress({ message: en["progress.extractingAudio"], value: null });
-        const audio = await extractAudio(videoFile, (staging) => {
-          // A restored project whose original moved: its saved bytes are
-          // copied out for ffmpeg first, which takes a moment on big files.
-          s.setProgress({
-            message: en[staging ? "progress.preparingMedia" : "progress.extractingAudio"],
-            value: null,
-          });
-        });
+        const audio = await extractMediaAudio(videoFile);
         s.setAudio(audio);
-        // ffmpeg's gigabyte is pure overhead from here until the user exports,
-        // and holding it through model instantiation is what makes WebKit kill
-        // the tab. Export re-initialises it lazily from the HTTP cache. A no-op
-        // when nothing was loaded.
-        await releaseFFmpeg();
         if (restoreOnly || !audio) {
           s.setStatus("ready");
           s.setProgress({ message: "", value: null });
@@ -259,7 +345,7 @@ export default function Editor() {
         );
       }
     })();
-  }, [videoFile, skipTranscription, transcribe]);
+  }, [videoFile, skipTranscription, extractMediaAudio, transcribe]);
 
   // The desktop shell opens as a small upload window and grows once the
   // three-pane editor takes over (and shrinks back on "start over").
@@ -376,6 +462,8 @@ export default function Editor() {
               <ModelOptionSeparator />
               <LanguageSection />
               <ModelOptionSeparator />
+              <SpeakersSection />
+              <ModelOptionSeparator />
               <ImportTranscriptOption />
             </ModelSelector>
             <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
@@ -403,6 +491,34 @@ export default function Editor() {
               <Redo2 size={16} />
             </button>
             <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
+            <ModelSelector groupLabel={t("model.transcriptSource")}>
+              {MODEL_ORDER.map((id) => (
+                <ModelOption key={id} id={id} keepOpenOnSelect />
+              ))}
+              <ModelOptionSeparator />
+              <LanguageSection />
+              <ModelOptionSeparator />
+              <SpeakersSection />
+              <ModelOptionSeparator />
+              <ModelActionRow
+                icon={Users}
+                label={t("model.redetectSpeakers")}
+                meta={t("model.redetectSpeakersMeta")}
+                disabled={status !== "ready" || !hasAudio || !hasWords}
+                onClick={handleRedetectSpeakers}
+              />
+              <ModelActionRow
+                icon={RefreshCw}
+                label={t("model.retranscribe")}
+                meta={t("model.retranscribeMeta")}
+                disabled={
+                  (status !== "ready" && status !== "error") ||
+                  !hasAudio ||
+                  !isModelId(source)
+                }
+                onClick={handleRetranscribe}
+              />
+            </ModelSelector>
             <button
               onClick={() => setExportOpen(true)}
               disabled={status !== "ready" && status !== "exporting"}

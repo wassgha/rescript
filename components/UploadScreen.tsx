@@ -20,6 +20,7 @@ import ModelSelector, {
   LanguageSection,
   ModelOption,
   ModelOptionSeparator,
+  SpeakersSection,
 } from "./ModelSelector";
 import ImportTranscriptOption from "./ImportTranscriptOption";
 import { MODEL_ORDER } from "@/lib/models";
@@ -295,6 +296,8 @@ export default function UploadScreen({
                   ))}
                   <ModelOptionSeparator />
                   <LanguageSection />
+                  <ModelOptionSeparator />
+                  <SpeakersSection />
                   <ModelOptionSeparator />
                   <ImportTranscriptOption />
                 </ModelSelector>

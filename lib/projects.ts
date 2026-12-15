@@ -13,6 +13,10 @@ import {
   isTranscriptLanguage,
 } from "./languages";
 import type { MediaKind } from "./media";
+import {
+  isSpeakerCountPreference,
+  type SpeakerCountPreference,
+} from "./diarize";
 import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "./types";
 
 const DB_NAME = "rescript-projects";
@@ -49,6 +53,8 @@ export interface ProjectRecord extends ProjectMeta {
   sceneBoundaries?: SceneBoundary[];
   /** Named speakers (optional for older saves — derived from words when missing). */
   speakers?: SpeakerInfo[];
+  /** Selected speaker count preference (`null` = Auto, `1..6` = cap). */
+  speakerCount?: SpeakerCountPreference;
   /** Original media bytes. */
   media: Blob;
   /** MIME type used when reconstructing a File. */
@@ -197,6 +203,9 @@ export async function putProject(input: ProjectWrite): Promise<string> {
     manualCuts: input.manualCuts ?? [],
     sceneBoundaries: input.sceneBoundaries ?? [],
     speakers: input.speakers ?? [],
+    speakerCount: isSpeakerCountPreference(input.speakerCount)
+      ? input.speakerCount
+      : null,
     media: input.media,
     mediaType: input.mediaType,
     ...(input.sourcePath

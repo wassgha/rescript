@@ -59,9 +59,13 @@ import {
 import { insertDisfluencyPlaceholders } from "@/lib/disfluencies";
 import {
   diarizationWindows,
+  extractWindowVoiceProfiles,
+  resolvePowersetOverlaps,
+  smoothWordSpeakers,
   stitchDiarizationWindows,
   type DiarizationSegment,
   type DiarizationWindow,
+  type SpeakerCountPreference,
 } from "@/lib/diarize";
 import {
   alignBatch,
@@ -985,7 +989,11 @@ async function refineWordTimestamps(
  * class indices are only meaningful within a pass, which is what the overlap and
  * `stitchDiarizationWindows` are for.
  */
-async function diarize(audio: Float32Array): Promise<DiarizationSegment[]> {
+async function diarize(
+  audio: Float32Array,
+  speakerCount: SpeakerCountPreference = null
+): Promise<DiarizationSegment[]> {
+  if (speakerCount === 1) return [];
   const { processor, model } = await getDiarizer();
   // post_process_speaker_diarization is specific to the PyAnnote processor
   // and is not part of the generic Processor typings.
@@ -1005,10 +1013,15 @@ async function diarize(audio: Float32Array): Promise<DiarizationSegment[]> {
     const slice = audio.slice(startSample, endSample);
     const inputs = await processor(slice);
     const { logits } = await model(inputs);
+    const rawSegments =
+      pyannote.post_process_speaker_diarization(logits, slice.length)[0] ?? [];
+    const segments = resolvePowersetOverlaps(rawSegments);
+    const profiles = extractWindowVoiceProfiles(slice, VAD_SAMPLE_RATE, segments);
     windows.push({
       offsetS: startSample / VAD_SAMPLE_RATE,
       durationS: slice.length / VAD_SAMPLE_RATE,
-      segments: pyannote.post_process_speaker_diarization(logits, slice.length)[0] ?? [],
+      segments,
+      profiles,
     });
     postLive({
       type: "progress",
@@ -1016,7 +1029,7 @@ async function diarize(audio: Float32Array): Promise<DiarizationSegment[]> {
       value: (i + 1) / spans.length,
     });
   }
-  return stitchDiarizationWindows(windows);
+  return stitchDiarizationWindows(windows, { speakerCount });
 }
 
 /** Assign a speaker to each word from the diarization segments. */
@@ -1108,12 +1121,18 @@ function wordsFromParakeet(
 
 async function finishWithDiarization(
   words: Word[],
-  audio: Float32Array
+  audio: Float32Array,
+  speakerCount: SpeakerCountPreference = null
 ): Promise<Word[]> {
+  if (speakerCount === 1) {
+    for (const w of words) w.speaker = 0;
+    return words;
+  }
   try {
     post({ type: "progress", message: en["progress.speakers"], value: 0 });
-    const segments = await diarize(audio);
+    const segments = await diarize(audio, speakerCount);
     assignSpeakers(words, segments);
+    smoothWordSpeakers(words);
   } catch (err) {
     console.warn("Speaker diarization failed; using a single speaker.", err);
   }
@@ -1123,10 +1142,11 @@ async function finishWithDiarization(
 async function runParakeet(
   audio: Float32Array,
   duration: number,
-  transcriptLanguage: TranscriptLanguage
+  transcriptLanguage: TranscriptLanguage,
+  speakerCount: SpeakerCountPreference
 ): Promise<Word[]> {
   // Overlap diarizer (+ language-matched aligner) with Parakeet load.
-  getDiarizer().catch(() => {});
+  if (speakerCount !== 1) getDiarizer().catch(() => {});
   if (alignModelFor(transcriptLanguage)) {
     getAligner(transcriptLanguage).catch(() => {});
   }
@@ -1202,18 +1222,19 @@ async function runParakeet(
     duration,
     transcriptLanguage
   );
-  return finishWithDiarization(words, audio);
+  return finishWithDiarization(words, audio, speakerCount);
 }
 
 async function runWhisper(
   audio: Float32Array,
   duration: number,
   choice: WhisperModel,
-  transcriptLanguage: TranscriptLanguage
+  transcriptLanguage: TranscriptLanguage,
+  speakerCount: SpeakerCountPreference
 ): Promise<Word[]> {
   // Overlap Whisper + Silero downloads; diarizer and language-matched aligner
   // warm in the background so both are cached by the time the transcript lands.
-  getDiarizer().catch(() => {});
+  if (speakerCount !== 1) getDiarizer().catch(() => {});
   if (alignModelFor(transcriptLanguage)) {
     getAligner(transcriptLanguage).catch(() => {});
   }
@@ -1403,20 +1424,37 @@ async function runWhisper(
     transcriptLanguage
   );
 
-  return finishWithDiarization(words, audio);
+  return finishWithDiarization(words, audio, speakerCount);
 }
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
-  const { audio, duration, model, language } = event.data;
+  const req = event.data;
   try {
+    if (req.mode === "diarize") {
+      const words = req.words.map((w) => ({ ...w }));
+      const speakerCount: SpeakerCountPreference = req.speakerCount ?? null;
+      await finishWithDiarization(words, req.audio, speakerCount);
+      cancelLive();
+      post({ type: "speakers", speakers: words.map((w) => w.speaker) });
+      return;
+    }
+
+    const { audio, duration, model, language } = req;
     const choice: ModelId = model ?? "base";
     const transcriptLanguage: TranscriptLanguage = language ?? "en";
+    const speakerCount: SpeakerCountPreference = req.speakerCount ?? null;
 
     let words: Word[];
     if (isParakeetModel(choice)) {
-      words = await runParakeet(audio, duration, transcriptLanguage);
+      words = await runParakeet(audio, duration, transcriptLanguage, speakerCount);
     } else if (isWhisperModel(choice)) {
-      words = await runWhisper(audio, duration, choice, transcriptLanguage);
+      words = await runWhisper(
+        audio,
+        duration,
+        choice,
+        transcriptLanguage,
+        speakerCount
+      );
     } else {
       throw new Error(`Unknown speech model: ${String(choice)}`);
     }
