@@ -50,7 +50,7 @@
     "@vercel/analytics": "^2.0.1",
     "cfb": "^1.2.2",
     "lucide-react": "^1.27.0",
-    "next": "16.2.12",
+    "next": "16.5.1",
     "parakeet.js": "^1.4.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",
