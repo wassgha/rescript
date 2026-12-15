@@ -81,6 +81,10 @@ import {
   type SpeechSegment,
 } from "@/lib/vad";
 import { isNetworkError, installFetchRetry } from "@/lib/network";
+import {
+  loadParakeetWithFallback,
+  parakeetEncoderCacheKeys,
+} from "@/lib/parakeet";
 import { isWebGpuDeviceLostError } from "@/lib/webgpu";
 
 /**
@@ -271,10 +275,7 @@ async function isParakeetCached(): Promise<boolean> {
 
   const repoId = MODELS.parakeet.repoId;
   // Hub keys: `hf-${repoId}-main--${filename}` (empty subfolder).
-  const candidates = [
-    `hf-${repoId}-main--encoder-model.int8.onnx`,
-    `hf-${repoId}-main--encoder-model.fp16.onnx`,
-  ];
+  const candidates = parakeetEncoderCacheKeys(repoId);
   try {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(PARAKEET_CACHE_DB);
@@ -310,7 +311,7 @@ async function isParakeetCached(): Promise<boolean> {
 
 /**
  * Parakeet via parakeet.js — custom weightlift definition (not transformers.js).
- * WebGPU uses fp16 encoder; WASM int8 is the size / compatibility fallback.
+ * WebGPU tries fp16 first, then fp32 on WebGPU; WASM int8 is the compatibility fallback.
  */
 function parakeetModel(): ModelDefinition<ParakeetInstance> {
   return {
@@ -344,7 +345,8 @@ function parakeetModel(): ModelDefinition<ParakeetInstance> {
       };
 
       /**
-       * Encoder quantisation is a size decision; decoder quantisation is not.
+       * Encoder quantisation is a size/compatibility decision; decoder
+       * quantisation is not.
        *
        * In a TDT model the decoder/joint network is what emits tokens, so
        * quantising it lands directly on word accuracy — and it is tiny next to
@@ -353,38 +355,33 @@ function parakeetModel(): ModelDefinition<ParakeetInstance> {
        * default for the decoder traded measurable accuracy for ~1% of the
        * download, so it is set explicitly here instead.
        */
-      const device = await fallbackDevicePolicy.pickDevice();
-      if (device === "webgpu") {
-        try {
-          // fp16 encoder + fp32 decoder ≈ 1.31 GB. WebGPU cannot run the int8
-          // encoder at all, so fp16 is the only practical encoder here.
-          const model = await fromHub(MODELS.parakeet.id, {
+      const preferredDevice = await fallbackDevicePolicy.pickDevice();
+      const { model, device } = await loadParakeetWithFallback(
+        preferredDevice,
+        async (cfg) => {
+          const loaded = await fromHub(MODELS.parakeet.id, {
             ...common,
-            backend: "webgpu",
-            encoderQuant: "fp16",
-            decoderQuant: "fp32",
+            backend: cfg.backend,
+            encoderQuant: cfg.encoderQuant,
+            decoderQuant: cfg.decoderQuant,
           });
-          asrDevice = "webgpu";
-          return model as ParakeetInstance;
-        } catch (err) {
-          console.warn(
-            "Parakeet WebGPU/fp16 load failed; falling back to WASM int8.",
-            err
-          );
-          fallbackDevicePolicy.preferWasm();
+          return loaded as ParakeetInstance;
+        },
+        {
+          onFallback: (failed, next, err) => {
+            console.warn(
+              `Parakeet ${failed.backend}/${failed.encoderQuant} load failed; ` +
+                `falling back to ${next.backend}/${next.encoderQuant}.`,
+              err
+            );
+          },
+          onWebGpuUnavailable: () => {
+            fallbackDevicePolicy.preferWasm();
+          },
         }
-      }
-
-      // int8 encoder + fp16 decoder ≈ 690 MB: the compatibility / size fallback,
-      // keeping the decoder off int8 for the reason above.
-      const model = await fromHub(MODELS.parakeet.id, {
-        ...common,
-        backend: "wasm",
-        encoderQuant: "int8",
-        decoderQuant: "fp16",
-      });
-      asrDevice = "wasm";
-      return model as ParakeetInstance;
+      );
+      asrDevice = device;
+      return model;
     },
   };
 }
