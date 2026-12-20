@@ -12,7 +12,9 @@ import {
   Pencil,
   RotateCcw,
   Scissors,
+  Volume2,
   VolumeOff,
+  VolumeX,
   X,
 } from "lucide-react";
 import { FloatingPortal } from "@floating-ui/react";
@@ -71,7 +73,9 @@ const WordSpan = memo(function WordSpan({
       onClick={(e) => onClick(word, e.currentTarget)}
       className={`py-0.5 cursor-pointer transition-colors duration-75 ${cutOut
         ? "word-deleted bg-red-50 text-red-600 line-through decoration-red-300 dark:bg-red-950/40 dark:text-red-400 dark:decoration-red-800"
-        : active
+        : word.muted
+          ? "bg-sky-50 text-sky-700 underline decoration-sky-300 decoration-wavy underline-offset-4 dark:bg-sky-950/40 dark:text-sky-300 dark:decoration-sky-700"
+          : active
           ? "bg-neutral-200/80 text-zinc-900 dark:bg-neutral-700/80 dark:text-zinc-50"
           : placeholder
             ? "font-medium text-amber-700/90 hover:bg-amber-50 dark:text-amber-400/90 dark:hover:bg-amber-950/40"
@@ -126,6 +130,7 @@ export default function TranscriptPanel() {
   const toggleShowDeleted = useEditorStore((s) => s.toggleShowDeleted);
   const deleteWords = useEditorStore((s) => s.deleteWords);
   const restoreWords = useEditorStore((s) => s.restoreWords);
+  const setWordsMuted = useEditorStore((s) => s.setWordsMuted);
   const correctWords = useEditorStore((s) => s.correctWords);
   const importWords = useEditorStore((s) => s.importWords);
   const removeSceneBoundary = useEditorStore((s) => s.removeSceneBoundary);
@@ -255,6 +260,22 @@ export default function TranscriptPanel() {
     deleteWords(selection.ids);
     clearSelection();
   }, [selection, deleteWords, clearSelection]);
+
+  // Mute only touches words still in the edit. Unmute when all of those are
+  // already muted; otherwise mute.
+  const liveSelection = useMemo(
+    () => selection?.ids.filter((id) => !cutOutIds.has(id)) ?? [],
+    [selection, cutOutIds]
+  );
+  const selectionMuted = useMemo(() => {
+    const muted = new Set(words.filter((w) => w.muted).map((w) => w.id));
+    return liveSelection.length > 0 && liveSelection.every((id) => muted.has(id));
+  }, [words, liveSelection]);
+
+  const toggleMuteSelection = useCallback(() => {
+    setWordsMuted(liveSelection, !selectionMuted);
+    clearSelection();
+  }, [liveSelection, selectionMuted, setWordsMuted, clearSelection]);
 
   const restoreSelection = useCallback(() => {
     if (!selection) return;
@@ -535,6 +556,16 @@ export default function TranscriptPanel() {
                   {t("transcript.correct")}
                 </button>
                 <SelectionSpeakerButton onClick={openSpeakerAssign} />
+                {liveSelection.length > 0 && (
+                  <button
+                    onClick={toggleMuteSelection}
+                    title={t("transcript.muteHint")}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-sky-50 hover:text-sky-700 dark:text-zinc-200 dark:hover:bg-sky-950/40 dark:hover:text-sky-300"
+                  >
+                    {selectionMuted ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                    {t(selectionMuted ? "transcript.unmute" : "transcript.mute")}
+                  </button>
+                )}
               </div>
             </FloatingPortal>
           )}

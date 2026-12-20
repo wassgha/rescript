@@ -244,6 +244,8 @@ interface EditorState {
   removeSpeakerFromProject: (id: number) => void;
   deleteWords: (ids: number[]) => void;
   restoreWords: (ids: number[]) => void;
+  /** Silence (or restore) the audio of these words; the video keeps playing. */
+  setWordsMuted: (ids: number[], muted: boolean) => void;
   /** Cut arbitrary time ranges (e.g. detected silences) as manual cuts. */
   cutRanges: (ranges: TimeRange[]) => void;
   /** Restore arbitrary cut ranges (manual cuts + covered deleted words). */
@@ -742,6 +744,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedCutIndex: null,
     });
   },
+  setWordsMuted: (ids, muted) => {
+    const idSet = new Set(ids);
+    const { words } = get();
+    if (!words.some((w) => idSet.has(w.id) && !!w.muted !== muted)) return;
+    pushEdit(get, set, {
+      words: words.map((w) => (idSet.has(w.id) ? { ...w, muted: muted || undefined } : w)),
+    });
+  },
   cutRanges: (ranges) => {
     const usable = ranges.filter((r) => r.end - r.start > 1e-4);
     if (usable.length === 0) return;
@@ -872,6 +882,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         // A correction implies the words are wanted, unless the whole
         // selection was already cut.
         deleted: selected.every((w) => w.deleted),
+        // Fixing a typo in a muted (bleeped) word shouldn't unmute it.
+        ...(selected.every((w) => w.muted) ? { muted: true } : {}),
       };
       cursor = word.end;
       return word;

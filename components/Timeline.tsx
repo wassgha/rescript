@@ -934,6 +934,8 @@ export default function Timeline() {
                   className={`tl-word absolute z-[3] flex items-center overflow-hidden rounded-md border text-[10px] leading-none transition-[box-shadow,background-color,border-color] duration-150 ${
                     cutOut
                       ? "border-red-200/90 bg-red-50/95 text-red-400 line-through dark:border-red-900/90 dark:bg-red-950/60 dark:text-red-400"
+                      : w.muted && !wordSelected
+                        ? "border-sky-200/90 bg-sky-50/95 text-sky-700 dark:border-sky-800/90 dark:bg-sky-950/50 dark:text-sky-300"
                       : wordSelected
                         ? "border-indigo-300 bg-indigo-100/70 text-zinc-800 dark:border-indigo-500/60 dark:bg-indigo-950/50 dark:text-zinc-100"
                         : placeholder

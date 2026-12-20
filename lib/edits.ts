@@ -38,6 +38,36 @@ export function getWordCutRanges(words: Word[], duration: number): TimeRange[] {
   return mergeCutRanges(ranges, duration);
 }
 
+/**
+ * Time ranges whose audio is silenced (video untouched). Consecutive muted
+ * words merge into one range so the pause between them is silenced too; a cut
+ * word inside a muted run doesn't break it (it is removed anyway).
+ */
+export function getMuteRanges(words: Word[]): TimeRange[] {
+  const ranges: TimeRange[] = [];
+  let run: TimeRange | null = null;
+  for (const w of words) {
+    if (w.muted && !w.deleted) {
+      if (run) run.end = Math.max(run.end, w.end);
+      else run = { start: w.start, end: w.end };
+    } else if (!w.deleted && run) {
+      ranges.push(run);
+      run = null;
+    }
+  }
+  if (run) ranges.push(run);
+  return ranges.filter((r) => r.end - r.start > 1e-4);
+}
+
+/** Whether time t falls inside one of the (sorted) mute ranges. */
+export function isTimeMuted(t: number, muteRanges: TimeRange[]): boolean {
+  for (const r of muteRanges) {
+    if (t < r.start) return false;
+    if (t < r.end) return true;
+  }
+  return false;
+}
+
 /** Merge overlapping / near-adjacent ranges and clamp to [0, duration]. */
 export function mergeCutRanges(
   ranges: TimeRange[],

@@ -31,12 +31,16 @@ export type AudioExportFormat = "m4a" | "mp3" | "wav";
 export interface VideoExportOptions {
   /** When false, render a silent video (source has no audio track). */
   withAudio?: boolean;
+  /** Spans of original media whose audio is silenced; the video is untouched. */
+  muteRanges?: TimeRange[];
   format?: VideoExportFormat;
   resolution?: VideoExportResolution;
 }
 
 export interface AudioExportOptions {
   format?: AudioExportFormat;
+  /** Spans of original media to silence. */
+  muteRanges?: TimeRange[];
 }
 
 /** H.264 encoders an MP4 export can use. */
@@ -159,6 +163,20 @@ export function defaultExportResolution(
 }
 
 /**
+ * Filter that silences the mute ranges overlapping `keep`, for an audio chain
+ * placed after `atrim` and before `asetpts` — where frame timestamps are still
+ * in original media time, so the ranges need no remapping. Empty when nothing
+ * in this range is muted.
+ */
+function muteFilter(muteRanges: TimeRange[], keep: TimeRange): string {
+  const terms = muteRanges
+    .filter((m) => m.end > keep.start && m.start < keep.end)
+    .map((m) => `between(t,${m.start.toFixed(3)},${m.end.toFixed(3)})`);
+  if (terms.length === 0) return "";
+  return `,volume=volume=0:enable='${terms.join("+")}'`;
+}
+
+/**
  * Keep only `keepRanges` of the original media and concatenate them.
  * Re-encodes so cuts land exactly on word boundaries rather than keyframes.
  * `withAudio: false` renders a silent source, whose missing [0:a] would
@@ -166,7 +184,12 @@ export function defaultExportResolution(
  */
 export function buildVideoExport(
   keepRanges: TimeRange[],
-  { withAudio = true, format = "mp4", resolution = "original" }: VideoExportOptions = {},
+  {
+    withAudio = true,
+    format = "mp4",
+    resolution = "original",
+    muteRanges = [],
+  }: VideoExportOptions = {},
   { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {}
 ): ExportPlan {
   const scale = scaleFilter(resolution);
@@ -178,7 +201,9 @@ export function buildVideoExport(
     parts.push(`[0:v]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
     labels.push(`[v${i}]`);
     if (withAudio) {
-      parts.push(`[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${i}]`);
+      parts.push(
+        `[0:a]atrim=start=${s}:end=${e}${muteFilter(muteRanges, r)},asetpts=PTS-STARTPTS[a${i}]`
+      );
       labels[labels.length - 1] += `[a${i}]`;
     }
   });
@@ -230,14 +255,16 @@ export function buildVideoExport(
  */
 export function buildAudioExport(
   keepRanges: TimeRange[],
-  { format = "m4a" }: AudioExportOptions = {}
+  { format = "m4a", muteRanges = [] }: AudioExportOptions = {}
 ): ExportPlan {
   const parts: string[] = [];
   const labels: string[] = [];
   keepRanges.forEach((r, i) => {
     const s = r.start.toFixed(3);
     const e = r.end.toFixed(3);
-    parts.push(`[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${i}]`);
+    parts.push(
+      `[0:a]atrim=start=${s}:end=${e}${muteFilter(muteRanges, r)},asetpts=PTS-STARTPTS[a${i}]`
+    );
     labels.push(`[a${i}]`);
   });
   const filter =
@@ -291,6 +318,24 @@ function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+/** Sorted, non-overlapping, non-empty ranges — or null if `value` isn't that. */
+function parseRanges(value: unknown, allowEmpty: boolean): TimeRange[] | null {
+  if (!Array.isArray(value)) return null;
+  if (value.length > MAX_EXPORT_RANGES) return null;
+  if (!allowEmpty && value.length === 0) return null;
+  const ranges: TimeRange[] = [];
+  let previousEnd = 0;
+  for (const range of value) {
+    if (!range || typeof range !== "object") return null;
+    const { start, end } = range as Record<string, unknown>;
+    if (!isFiniteNonNegative(start) || !isFiniteNonNegative(end)) return null;
+    if (end <= start || start < previousEnd) return null;
+    previousEnd = end;
+    ranges.push({ start, end });
+  }
+  return ranges;
+}
+
 /**
  * Validate an export request that crossed a process boundary. Returns null for
  * anything malformed, so the main process never builds a filtergraph out of
@@ -304,20 +349,13 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   >;
   if (kind !== "video" && kind !== "audio") return null;
   if (!isFiniteNonNegative(editedDuration)) return null;
-  if (!Array.isArray(keepRanges)) return null;
-  if (keepRanges.length === 0 || keepRanges.length > MAX_EXPORT_RANGES) return null;
-  const ranges: TimeRange[] = [];
-  let previousEnd = 0;
-  for (const range of keepRanges) {
-    if (!range || typeof range !== "object") return null;
-    const { start, end } = range as Record<string, unknown>;
-    if (!isFiniteNonNegative(start) || !isFiniteNonNegative(end)) return null;
-    if (end <= start || start < previousEnd) return null;
-    previousEnd = end;
-    ranges.push({ start, end });
-  }
+  const ranges = parseRanges(keepRanges, false);
+  if (!ranges) return null;
   if (!options || typeof options !== "object") return null;
   const opts = options as Record<string, unknown>;
+  // Optional so requests from older renderers still parse.
+  const muteRanges = opts.muteRanges === undefined ? [] : parseRanges(opts.muteRanges, true);
+  if (!muteRanges) return null;
   if (kind === "video") {
     const { withAudio, format, resolution } = opts;
     if (typeof withAudio !== "boolean") return null;
@@ -331,6 +369,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         withAudio,
         format: format as VideoExportFormat,
         resolution: resolution as VideoExportResolution,
+        muteRanges,
       },
     };
   }
@@ -339,7 +378,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
     kind,
     keepRanges: ranges,
     editedDuration,
-    options: { format: opts.format as AudioExportFormat },
+    options: { format: opts.format as AudioExportFormat, muteRanges },
   };
 }
 

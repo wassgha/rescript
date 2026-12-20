@@ -176,6 +176,7 @@ function serializeJson(words: Word[], speakers: SpeakerInfo[]): string {
         end: roundTime(w.end),
         speaker: w.speaker,
         deleted: w.deleted,
+        ...(w.muted ? { muted: true } : {}),
       })),
     },
     null,
