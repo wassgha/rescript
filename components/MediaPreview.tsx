@@ -5,7 +5,7 @@ import { useEditorStore } from "@/lib/store";
 import { cutRangeAt, getMuteRanges, isTimeMuted, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
 
-/** How far ahead of the playhead a mute starts during playback (seconds). */
+/** How far ahead of the playhead (in real seconds) a mute starts during playback. */
 const MUTE_LOOKAHEAD_S = 0.03;
 
 /**
@@ -68,7 +68,8 @@ export default function MediaPreview() {
         // otherwise the first ~frame of a muted word slips out.
         const muted =
           isTimeMuted(t, muteRangesRef.current) ||
-          (!media.paused && isTimeMuted(t + MUTE_LOOKAHEAD_S, muteRangesRef.current));
+          (!media.paused &&
+            isTimeMuted(t + MUTE_LOOKAHEAD_S * media.playbackRate, muteRangesRef.current));
         if (media.muted !== muted) media.muted = muted;
         const prev = useEditorStore.getState().currentTime;
         if (Math.abs(prev - t) > 0.005) setCurrentTime(t);
