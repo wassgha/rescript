@@ -101,6 +101,7 @@ export const ja: Record<MessageKey, string> = {
   "timeline.back5": "5 秒戻る",
   "timeline.playPause": "再生 / 一時停止（スペース）",
   "timeline.forward5": "5 秒進む",
+  "timeline.playbackSpeed": "再生速度",
   "timeline.split": "分割",
   "timeline.splitTitle": "再生位置でクリップを分割 (S)",
   "timeline.splitDisabled": "分割するには、再生位置を残す範囲に移動してください",

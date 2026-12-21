@@ -102,6 +102,7 @@ export const en = {
   "timeline.back5": "Back 5 s",
   "timeline.playPause": "Play / pause (space)",
   "timeline.forward5": "Forward 5 s",
+  "timeline.playbackSpeed": "Playback speed",
   "timeline.split": "Split",
   "timeline.splitTitle": "Split clip at playhead (S)",
   "timeline.splitDisabled": "Move the playhead onto a kept region to split",

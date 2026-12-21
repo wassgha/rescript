@@ -103,6 +103,7 @@ export const zhCN: Record<MessageKey, string> = {
   "timeline.back5": "后退 5 秒",
   "timeline.playPause": "播放 / 暂停（空格）",
   "timeline.forward5": "前进 5 秒",
+  "timeline.playbackSpeed": "播放速度",
   "timeline.split": "分割",
   "timeline.splitTitle": "在播放位置分割片段（S）",
   "timeline.splitDisabled": "请把播放位置移到保留区域后再分割",

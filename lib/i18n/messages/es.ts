@@ -101,6 +101,7 @@ export const es: Record<MessageKey, string> = {
   "timeline.back5": "Retroceder 5 s",
   "timeline.playPause": "Reproducir / pausar (espacio)",
   "timeline.forward5": "Avanzar 5 s",
+  "timeline.playbackSpeed": "Velocidad de reproducción",
   "timeline.split": "Dividir",
   "timeline.splitTitle": "Dividir clip en el cabezal (S)",
   "timeline.splitDisabled": "Mueve el cabezal a una región conservada para dividir",
