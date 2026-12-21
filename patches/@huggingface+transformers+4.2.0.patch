@@ -1,5 +1,5 @@
 diff --git a/node_modules/@huggingface/transformers/dist/transformers.js b/node_modules/@huggingface/transformers/dist/transformers.js
-index 3274d9c..0baa642 100644
+index 3274d9c..716ff1b 100644
 --- a/node_modules/@huggingface/transformers/dist/transformers.js
 +++ b/node_modules/@huggingface/transformers/dist/transformers.js
 @@ -16280,11 +16280,12 @@ var WhisperTokenizer = class extends PreTrainedTokenizer {
@@ -72,8 +72,22 @@ index 3274d9c..0baa642 100644
        }
      }
      return logits;
+@@ -31168,6 +31170,13 @@ var WhisperForConditionalGeneration = class extends WhisperPreTrainedModel {
+         const time_offset = seek / input_stride * 0.02;
+         seek_token_timestamps = outputs.token_timestamps[0].tolist().slice(init_tokens.length).map((t) => t + time_offset);
+       }
++      // [rescript patch] return_dict_in_generate keeps the KV cache alive (on
++      // WebGPU: GPU buffers). Nothing here reads it, so free it per window —
++      // otherwise every 30 s window leaks its cache and long files run the GPU
++      // out of memory.
++      if (!("past_key_values" in kwargs)) {
++        await outputs?.past_key_values?.dispose?.();
++      }
+       if (generated_tokens.length > 0 && generated_tokens.at(-1) === eos_token_id) {
+         generated_tokens.pop();
+       }
 diff --git a/node_modules/@huggingface/transformers/dist/transformers.node.cjs b/node_modules/@huggingface/transformers/dist/transformers.node.cjs
-index 6cb09ae..fcf2117 100644
+index 6cb09ae..c23477a 100644
 --- a/node_modules/@huggingface/transformers/dist/transformers.node.cjs
 +++ b/node_modules/@huggingface/transformers/dist/transformers.node.cjs
 @@ -16472,11 +16472,12 @@ var WhisperTokenizer = class extends PreTrainedTokenizer {
@@ -146,8 +160,22 @@ index 6cb09ae..fcf2117 100644
        }
      }
      return logits;
+@@ -31351,6 +31353,13 @@ var WhisperForConditionalGeneration = class extends WhisperPreTrainedModel {
+         const time_offset = seek / input_stride * 0.02;
+         seek_token_timestamps = outputs.token_timestamps[0].tolist().slice(init_tokens.length).map((t) => t + time_offset);
+       }
++      // [rescript patch] return_dict_in_generate keeps the KV cache alive (on
++      // WebGPU: GPU buffers). Nothing here reads it, so free it per window —
++      // otherwise every 30 s window leaks its cache and long files run the GPU
++      // out of memory.
++      if (!("past_key_values" in kwargs)) {
++        await outputs?.past_key_values?.dispose?.();
++      }
+       if (generated_tokens.length > 0 && generated_tokens.at(-1) === eos_token_id) {
+         generated_tokens.pop();
+       }
 diff --git a/node_modules/@huggingface/transformers/dist/transformers.node.mjs b/node_modules/@huggingface/transformers/dist/transformers.node.mjs
-index bacb354..e367085 100644
+index bacb354..4a73416 100644
 --- a/node_modules/@huggingface/transformers/dist/transformers.node.mjs
 +++ b/node_modules/@huggingface/transformers/dist/transformers.node.mjs
 @@ -15512,11 +15512,12 @@ var WhisperTokenizer = class extends PreTrainedTokenizer {
@@ -220,8 +248,22 @@ index bacb354..e367085 100644
        }
      }
      return logits;
+@@ -30391,6 +30393,13 @@ var WhisperForConditionalGeneration = class extends WhisperPreTrainedModel {
+         const time_offset = seek / input_stride * 0.02;
+         seek_token_timestamps = outputs.token_timestamps[0].tolist().slice(init_tokens.length).map((t) => t + time_offset);
+       }
++      // [rescript patch] return_dict_in_generate keeps the KV cache alive (on
++      // WebGPU: GPU buffers). Nothing here reads it, so free it per window —
++      // otherwise every 30 s window leaks its cache and long files run the GPU
++      // out of memory.
++      if (!("past_key_values" in kwargs)) {
++        await outputs?.past_key_values?.dispose?.();
++      }
+       if (generated_tokens.length > 0 && generated_tokens.at(-1) === eos_token_id) {
+         generated_tokens.pop();
+       }
 diff --git a/node_modules/@huggingface/transformers/dist/transformers.web.js b/node_modules/@huggingface/transformers/dist/transformers.web.js
-index bb7b327..37a5541 100644
+index bb7b327..af0fcfe 100644
 --- a/node_modules/@huggingface/transformers/dist/transformers.web.js
 +++ b/node_modules/@huggingface/transformers/dist/transformers.web.js
 @@ -11617,11 +11617,12 @@ var WhisperTokenizer = class extends PreTrainedTokenizer {
@@ -294,3 +336,17 @@ index bb7b327..37a5541 100644
        }
      }
      return logits;
+@@ -26505,6 +26507,13 @@ var WhisperForConditionalGeneration = class extends WhisperPreTrainedModel {
+         const time_offset = seek / input_stride * 0.02;
+         seek_token_timestamps = outputs.token_timestamps[0].tolist().slice(init_tokens.length).map((t) => t + time_offset);
+       }
++      // [rescript patch] return_dict_in_generate keeps the KV cache alive (on
++      // WebGPU: GPU buffers). Nothing here reads it, so free it per window —
++      // otherwise every 30 s window leaks its cache and long files run the GPU
++      // out of memory.
++      if (!("past_key_values" in kwargs)) {
++        await outputs?.past_key_values?.dispose?.();
++      }
+       if (generated_tokens.length > 0 && generated_tokens.at(-1) === eos_token_id) {
+         generated_tokens.pop();
+       }

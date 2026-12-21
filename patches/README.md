@@ -115,3 +115,15 @@ same project exported in the browser.
 
 **Upstreaming.** Worth a PR — this is a bug in any consumer, not something
 specific to Rescript.
+
+## `@huggingface/transformers` — free Whisper's KV cache after each window
+
+**Upstream bug.** Word timestamps set `return_dict_in_generate`, so `generate()`
+keeps `past_key_values` alive and returns it. `_generate_with_seek()` never
+frees it, so on WebGPU every 30 s window leaks its cache in VRAM. A 34-minute
+file filled a 24 GB card, then failed with "WebGPU validation failed. [Invalid
+Buffer]" and crashed the GPU process.
+
+**Fix.** `_generate_with_seek()` disposes the cache after each window unless the
+caller passed its own. Re-test on bump: VRAM should stay flat across a 30+
+minute file.
