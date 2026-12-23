@@ -27,6 +27,8 @@ import {
 import type { Word } from "@/lib/types";
 import TranscriptScrollIndicator from "./TranscriptScrollIndicator";
 import TranscriptTextLayer from "./TranscriptTextLayer";
+import TranscriptSearchBar from "./TranscriptSearchBar";
+import { findTranscriptMatches } from "@/lib/transcriptSearch";
 import SpeakerLabel, {
   SelectionSpeakerButton,
   SelectionSpeakerPopover,
@@ -50,12 +52,15 @@ const WordSpan = memo(function WordSpan({
   word,
   cutOut,
   active,
+  match,
   onClick,
 }: {
   word: Word;
   /** True when the word is removed from the edited media (deleted or covered by a cut). */
   cutOut: boolean;
   active: boolean;
+  /** Part of a transcript search hit: the highlighted one, or any other. */
+  match?: "current" | "other";
   onClick: (word: Word, el: HTMLElement) => void;
 }) {
   const { t } = useI18n();
@@ -69,7 +74,9 @@ const WordSpan = memo(function WordSpan({
       data-placeholder={placeholder ? "" : undefined}
       title={placeholder ? t("transcript.hesitation") : undefined}
       onClick={(e) => onClick(word, e.currentTarget)}
-      className={`py-0.5 cursor-pointer transition-colors duration-75 ${cutOut
+      className={`py-0.5 cursor-pointer transition-colors duration-75 ${match
+        ? `${match === "current" ? "bg-amber-300 text-zinc-900 dark:bg-amber-500 dark:text-zinc-950" : "bg-amber-100 text-zinc-900 dark:bg-amber-900/60 dark:text-amber-50"} ${cutOut ? "word-deleted line-through" : ""}`
+        : cutOut
         ? "word-deleted bg-red-50 text-red-600 line-through decoration-red-300 dark:bg-red-950/40 dark:text-red-400 dark:decoration-red-800"
         : active
           ? "bg-neutral-200/80 text-zinc-900 dark:bg-neutral-700/80 dark:text-zinc-50"
@@ -221,6 +228,65 @@ export default function TranscriptPanel() {
 
   const turns = useMemo(() => groupWordsBySpeaker(words), [words]);
 
+  // Transcript search (Ctrl/Cmd+F) covers every word, including cut and muted.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const searchMatches = useMemo(
+    () => (searchOpen ? findTranscriptMatches(words, searchQuery) : []),
+    [searchOpen, words, searchQuery]
+  );
+  const currentMatch =
+    searchMatches.length > 0 ? searchIndex % searchMatches.length : -1;
+  const matchKinds = useMemo(() => {
+    const kinds = new Map<number, "current" | "other">();
+    searchMatches.forEach((ids, i) => {
+      for (const id of ids) {
+        if (i === currentMatch) kinds.set(id, "current");
+        else if (!kinds.has(id)) kinds.set(id, "other");
+      }
+    });
+    return kinds;
+  }, [searchMatches, currentMatch]);
+
+  // Bring the highlighted match into view, showing deleted words if it is one.
+  // Only when the query or match changes — not on every edit while it's open.
+  const currentMatchIds = currentMatch >= 0 ? searchMatches[currentMatch] : null;
+  const scrolledMatchRef = useRef("");
+  useEffect(() => {
+    if (!currentMatchIds) return;
+    if (!showDeleted && currentMatchIds.some((id) => cutOutIds.has(id))) {
+      toggleShowDeleted();
+      return; // runs again once the deleted words are rendered
+    }
+    const key = `${searchQuery}\u0000${currentMatch}\u0000${showDeleted}`;
+    if (scrolledMatchRef.current === key) return;
+    scrolledMatchRef.current = key;
+    const el = containerRef.current?.querySelector(`[data-wid="${currentMatchIds[0]}"]`);
+    // Counts as the user scrolling, so playhead follow stops pulling it away.
+    markUserScrollGesture();
+    el?.scrollIntoView({ block: "center" });
+  }, [
+    currentMatchIds,
+    currentMatch,
+    searchQuery,
+    showDeleted,
+    cutOutIds,
+    toggleShowDeleted,
+    markUserScrollGesture,
+  ]);
+
+  const stepSearch = useCallback(
+    (direction: 1 | -1) => {
+      if (searchMatches.length === 0) return;
+      setSearchIndex(
+        (currentMatch + direction + searchMatches.length) % searchMatches.length
+      );
+    },
+    [searchMatches.length, currentMatch]
+  );
+
   const deletedCount = useMemo(() => cutOutIds.size, [cutOutIds]);
   const handleImportTranscript = useCallback(
     async (file: File | undefined) => {
@@ -351,6 +417,21 @@ export default function TranscriptPanel() {
     return () => document.removeEventListener("keydown", handler);
   }, [selection, assigningSpeaker, correcting, openSpeakerAssign]);
 
+  // Ctrl/Cmd+F opens transcript search once there is a transcript.
+  useEffect(() => {
+    if (status !== "ready" || words.length === 0) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "f" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) {
+        return;
+      }
+      e.preventDefault();
+      setSearchOpen(true);
+      setSearchFocusRequest((n) => n + 1);
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, [status, words.length]);
+
   const busy = status === "preparing" || status === "transcribing";
 
   return (
@@ -407,6 +488,24 @@ export default function TranscriptPanel() {
           </button>
         </div>
       </div>
+
+      {searchOpen && status === "ready" && words.length > 0 && (
+        <TranscriptSearchBar
+          query={searchQuery}
+          onQueryChange={(query) => {
+            setSearchQuery(query);
+            setSearchIndex(0);
+          }}
+          current={currentMatch}
+          total={searchMatches.length}
+          onStep={stepSearch}
+          onClose={() => {
+            setSearchOpen(false);
+            scrolledMatchRef.current = "";
+          }}
+          focusRequest={searchFocusRequest}
+        />
+      )}
 
       {status === "ready" && words.length > 0 && (
         <TranscriptTextLayer cutOutIds={cutOutIds} onCorrect={openCorrectFromText} />
@@ -488,6 +587,7 @@ export default function TranscriptPanel() {
                               word={w}
                               cutOut={cutOutIds.has(w.id)}
                               active={w.id === activeWordId}
+                              match={matchKinds.get(w.id)}
                               onClick={onWordClick}
                             />
                           </React.Fragment>

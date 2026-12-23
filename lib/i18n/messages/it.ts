@@ -82,6 +82,11 @@ export const it: Record<MessageKey, string> = {
   "transcript.showDeleted": "Mostra le parole eliminate",
   "transcript.correct": "Correggi",
   "transcript.scrollWithPlayhead": "Scorri insieme al cursore",
+  "transcript.search": "Cerca nella trascrizione",
+  "transcript.searchCount": "{current} di {total}",
+  "transcript.searchNoMatches": "Nessun risultato",
+  "transcript.searchPrevious": "Risultato precedente",
+  "transcript.searchNext": "Risultato successivo",
   "transcript.joinSplit": "Clip divisa — clicca per unire queste clip",
   "transcript.joinClips": "Unisci le clip",
   "transcript.hesitation":
