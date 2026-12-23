@@ -13,7 +13,13 @@ import {
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
 import { trackEvent } from "@/lib/telemetry";
-import { formatTime, getCutRanges, getEditedDuration, getKeepRanges } from "@/lib/edits";
+import {
+  formatTime,
+  getCutRanges,
+  getEditedDuration,
+  getKeepRanges,
+  getMuteRanges,
+} from "@/lib/edits";
 import {
   defaultExportResolution,
   type AudioExportFormat,
@@ -277,7 +283,8 @@ export default function ExportDialog() {
               withAudio: hasAudioTrack,
               format: videoFormat,
               resolution,
-            }
+            },
+        getMuteRanges(useEditorStore.getState().words)
       );
       setRenderEngine(result.engine);
       if (!stillCurrent()) {

@@ -148,20 +148,53 @@ function main() {
     eq(wav.mime, "audio/wav", "wav mime");
   }
 
+  // Muting: only the audio chain of keep ranges overlapping a mute is touched,
+  // filtered in original media time (after atrim, before asetpts).
+  {
+    const mutes = [{ start: 0.5, end: 1 }, { start: 3, end: 3.5 }];
+    const plan = buildVideoExport([{ start: 0, end: 1.5 }, { start: 2.25, end: 2.75 }], {
+      muteRanges: mutes,
+    });
+    eq(
+      plan.filter,
+      "[0:v]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];" +
+        "[0:a]atrim=start=0.000:end=1.500,volume=volume=0:enable='between(t,0.500,1.000)',asetpts=PTS-STARTPTS[a0];" +
+        "[0:v]trim=start=2.250:end=2.750,setpts=PTS-STARTPTS[v1];" +
+        "[0:a]atrim=start=2.250:end=2.750,asetpts=PTS-STARTPTS[a1];" +
+        "[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]",
+      "video mute filter"
+    );
+    const audio = buildAudioExport(ranges, { muteRanges: mutes });
+    eq(
+      audio.filter,
+      "[0:a]atrim=start=0.000:end=1.500,volume=volume=0:enable='between(t,0.500,1.000)',asetpts=PTS-STARTPTS[a0];" +
+        "[0:a]atrim=start=2.250:end=4.000,volume=volume=0:enable='between(t,3.000,3.500)',asetpts=PTS-STARTPTS[a1];" +
+        "[a0][a1]concat=n=2:v=0:a=1[outa]",
+      "audio mute filter"
+    );
+    const silent = buildVideoExport(ranges, { withAudio: false, muteRanges: mutes });
+    assert(!silent.filter.includes("volume"), "silent video ignores mutes");
+  }
+
   // Request validation: what the main process accepts from the renderer.
   {
     const video = {
       kind: "video",
       keepRanges: ranges,
       editedDuration: 3.25,
-      options: { withAudio: true, format: "mp4", resolution: "720" },
+      options: {
+        withAudio: true,
+        format: "mp4",
+        resolution: "720",
+        muteRanges: [{ start: 0.5, end: 1 }],
+      },
     };
     eq(parseExportRequest(video), video, "valid video request round-trips");
     const audio = {
       kind: "audio",
       keepRanges: ranges,
       editedDuration: 3.25,
-      options: { format: "wav" },
+      options: { format: "wav", muteRanges: [] },
     };
     eq(parseExportRequest(audio), audio, "valid audio request round-trips");
 
@@ -178,12 +211,19 @@ function main() {
       { ...video, options: { ...video.options, format: "mov" } },
       { ...video, options: { ...video.options, resolution: "480" } },
       { ...video, options: { ...video.options, withAudio: "yes" } },
-      { ...audio, options: { format: "flac" } },
+      { ...audio, options: { format: "flac", muteRanges: [] } },
+      { ...video, options: { ...video.options, muteRanges: "all" } },
+      { ...video, options: { ...video.options, muteRanges: [{ start: 1, end: 0.5 }] } },
+      { ...video, options: { ...video.options, muteRanges: [{ start: "0,1);[0:v]", end: 1 }] } },
       { ...video, keepRanges: Array.from({ length: 20_001 }, (_, i) => ({ start: i, end: i + 0.5 })) },
     ];
     bad.forEach((request, i) => {
       eq(parseExportRequest(request), null, `malformed request #${i} is rejected`);
     });
+
+    // Requests from before muting existed parse with no mutes.
+    const legacy = parseExportRequest({ ...audio, options: { format: "wav" } });
+    eq(legacy?.options, { format: "wav", muteRanges: [] }, "missing muteRanges → none");
 
     // Extra fields are dropped rather than passed through to the builder.
     const extra = parseExportRequest({

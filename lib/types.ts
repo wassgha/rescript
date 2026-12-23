@@ -11,6 +11,11 @@ export interface Word {
   speaker: number;
   /** Deleted words are cut out of the video. */
   deleted: boolean;
+  /**
+   * Muted words keep their place in the video but their audio is silenced.
+   * Optional so older saves and imported transcripts stay valid.
+   */
+  muted?: boolean;
 }
 
 /** A half-open time range [start, end) in original media seconds. */

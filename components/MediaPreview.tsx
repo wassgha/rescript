@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { useEditorStore } from "@/lib/store";
-import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
+import { cutRangeAt, getMuteRanges, isTimeMuted, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
+
+/** How far ahead of the playhead (in real seconds) a mute starts during playback. */
+const MUTE_LOOKAHEAD_S = 0.03;
 
 /**
  * Owns the <video>/<audio> element and the cut-skipping playback loop.
@@ -19,6 +22,7 @@ export default function MediaPreview() {
   const setPlaying = useEditorStore((s) => s.setPlaying);
   const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
   const cuts = useCutRanges();
+  const words = useEditorStore((s) => s.words);
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const isAudio = mediaKind === "audio";
@@ -26,6 +30,10 @@ export default function MediaPreview() {
   useEffect(() => {
     cutsRef.current = cuts;
   }, [cuts]);
+  const muteRangesRef = useRef(getMuteRanges(words));
+  useEffect(() => {
+    muteRangesRef.current = getMuteRanges(words);
+  }, [words]);
 
   // defaultPlaybackRate survives the element reloading a new source.
   useEffect(() => {
@@ -43,7 +51,8 @@ export default function MediaPreview() {
     [setVideoEl]
   );
 
-  // Playback loop: mirror time into the store and skip over cut ranges.
+  // Playback loop: mirror time into the store, skip over cut ranges and
+  // silence muted words (the picture keeps playing).
   useEffect(() => {
     let raf = 0;
     const tick = () => {
@@ -64,6 +73,13 @@ export default function MediaPreview() {
             }
           }
         }
+        // The loop runs once a frame, so look a little ahead while playing —
+        // otherwise the first ~frame of a muted word slips out.
+        const muted =
+          isTimeMuted(t, muteRangesRef.current) ||
+          (!media.paused &&
+            isTimeMuted(t + MUTE_LOOKAHEAD_S * media.playbackRate, muteRangesRef.current));
+        if (media.muted !== muted) media.muted = muted;
         const prev = useEditorStore.getState().currentTime;
         if (Math.abs(prev - t) > 0.005) setCurrentTime(t);
       }

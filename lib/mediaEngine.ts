@@ -91,7 +91,9 @@ export async function exportMedia(
   keepRanges: TimeRange[],
   editedDuration: number,
   onProgress: (ratio: number) => void,
-  options: MediaExportOptions
+  options: MediaExportOptions,
+  /** Spans of original media whose audio is silenced (video untouched). */
+  muteRanges: TimeRange[] = []
 ): Promise<MediaExportResult> {
   if ((await activeMediaEngine()) === "native") {
     const request: ExportRequest =
@@ -104,9 +106,15 @@ export async function exportMedia(
               withAudio: options.withAudio,
               format: options.format,
               resolution: options.resolution,
+              muteRanges,
             },
           }
-        : { kind: "audio", keepRanges, editedDuration, options: { format: options.format } };
+        : {
+            kind: "audio",
+            keepRanges,
+            editedDuration,
+            options: { format: options.format, muteRanges },
+          };
     try {
       return { engine: "native", ...(await nativeRenderExport(file, request, onProgress)) };
     } catch (err) {
@@ -119,11 +127,13 @@ export async function exportMedia(
     options.kind === "audio"
       ? await wasm.exportAudio(file, keepRanges, editedDuration, onProgress, {
           format: options.format,
+          muteRanges,
         })
       : await wasm.exportVideo(file, keepRanges, editedDuration, onProgress, {
           withAudio: options.withAudio,
           format: options.format,
           resolution: options.resolution,
+          muteRanges,
         });
   return { engine: "wasm", blob };
 }

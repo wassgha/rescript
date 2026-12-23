@@ -11,7 +11,9 @@ import {
   getClipSegments,
   getCutRanges,
   getKeepRanges,
+  getMuteRanges,
   getWordCutRanges,
+  isTimeMuted,
   mapSplitsToWords,
   MIN_CLIP_DURATION,
   restoreRangesResult,
@@ -359,6 +361,32 @@ function nearly(a: number, b: number, eps = 1e-3) {
       .length === 1,
     "fully restored keep"
   );
+}
+
+// Mute ranges: consecutive muted words merge (gap included); a cut word inside
+// a muted run doesn't split it; a kept unmuted word does.
+{
+  const mk = (id: number, start: number, end: number, muted: boolean, deleted = false): Word => ({
+    id, text: `w${id}`, start, end, speaker: 0, deleted, ...(muted ? { muted: true } : {}),
+  });
+  const words = [
+    mk(0, 0, 1, true),
+    mk(1, 1.2, 2, true),
+    mk(2, 2.1, 3, false, true),
+    mk(3, 3.1, 4, true),
+    mk(4, 4.1, 5, false),
+    mk(5, 5.1, 6, true),
+    mk(6, 6.1, 7, true, true),
+  ];
+  const ranges = getMuteRanges(words);
+  assert(
+    JSON.stringify(ranges) === JSON.stringify([{ start: 0, end: 4 }, { start: 5.1, end: 6 }]),
+    `mute ranges ${JSON.stringify(ranges)}`
+  );
+  assert(isTimeMuted(1.1, ranges), "gap between muted words is muted");
+  assert(!isTimeMuted(4.5, ranges), "unmuted word audible");
+  assert(!isTimeMuted(6, ranges), "mute end is exclusive");
+  assert(getMuteRanges([mk(0, 0, 1, true, true)]).length === 0, "cut muted word has no range");
 }
 
 console.log("edits-test: all passed");
