@@ -180,6 +180,8 @@ interface EditorState {
   // Playback (mirrored from the <video>/<audio> element for UI rendering)
   currentTime: number;
   playing: boolean;
+  /** Preview playback speed (1 = normal). Exports are unaffected. */
+  playbackRate: number;
   videoEl: HTMLMediaElement | null;
 
   // Export
@@ -281,6 +283,7 @@ interface EditorState {
   setCurrentTime: (t: number) => void;
   seekTo: (t: number) => void;
   setPlaying: (p: boolean) => void;
+  setPlaybackRate: (rate: number) => void;
   setVideoEl: (el: HTMLMediaElement | null) => void;
   /** Play/pause, skipping out of cut ranges and restarting from the start if parked at the end. */
   togglePlayback: () => void;
@@ -410,6 +413,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   currentTime: 0,
   playing: false,
+  playbackRate: 1,
   videoEl: null,
 
   exportResult: null,
@@ -1051,6 +1055,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ currentTime: time });
   },
   setPlaying: (playing) => set({ playing }),
+  setPlaybackRate: (playbackRate) => set({ playbackRate }),
   setVideoEl: (videoEl) => set({ videoEl }),
   togglePlayback: () => {
     const s = get();

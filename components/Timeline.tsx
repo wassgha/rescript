@@ -43,6 +43,9 @@ import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
 import { useI18n } from "./I18nProvider";
 
+/** Preview speeds the speed button cycles through. */
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
+
 const RULER_H = 18;
 const WORDBAR_H = 28;
 /** Share of the waveform lane a full-scale (±1) signal fills, leaving a margin. */
@@ -582,6 +585,13 @@ export default function Timeline() {
   );
   const trimmed = duration - editedDuration;
 
+  const playbackRate = useEditorStore((s) => s.playbackRate);
+  const cyclePlaybackRate = useCallback(() => {
+    const { playbackRate: rate, setPlaybackRate } = useEditorStore.getState();
+    const i = PLAYBACK_RATES.indexOf(rate);
+    setPlaybackRate(PLAYBACK_RATES[(i + 1) % PLAYBACK_RATES.length]);
+  }, []);
+
   const togglePlay = useCallback(() => {
     useEditorStore.getState().togglePlayback();
   }, []);
@@ -658,6 +668,20 @@ export default function Timeline() {
             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
           >
             <ChevronRight size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!ready}
+            onClick={cyclePlaybackRate}
+            title={t("timeline.playbackSpeed")}
+            aria-label={t("timeline.playbackSpeed")}
+            className={`flex h-7 min-w-10 cursor-pointer items-center justify-center rounded-lg px-1.5 font-mono text-[11px] font-medium tabular-nums transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:hover:bg-zinc-800 dark:disabled:text-zinc-600 ${
+              playbackRate === 1
+                ? "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                : "text-indigo-600 dark:text-indigo-400"
+            }`}
+          >
+            {playbackRate}×
           </button>
         </div>
 

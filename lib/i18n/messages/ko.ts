@@ -106,6 +106,7 @@ export const ko: Record<MessageKey, string> = {
   "timeline.back5": "5초 뒤로",
   "timeline.playPause": "재생 / 일시정지(스페이스)",
   "timeline.forward5": "5초 앞으로",
+  "timeline.playbackSpeed": "재생 속도",
   "timeline.split": "분할",
   "timeline.splitTitle": "재생 위치에서 클립 분할(S)",
   "timeline.splitDisabled": "분할하려면 재생 위치를 유지할 구간으로 옮기세요",

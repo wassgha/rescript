@@ -13,6 +13,7 @@ import { useCutRanges } from "@/hooks/useCutRanges";
 export default function MediaPreview() {
   const mediaUrl = useEditorStore((s) => s.mediaUrl);
   const mediaKind = useEditorStore((s) => s.mediaKind);
+  const playbackRate = useEditorStore((s) => s.playbackRate);
   const setVideoEl = useEditorStore((s) => s.setVideoEl);
   const setDuration = useEditorStore((s) => s.setDuration);
   const setPlaying = useEditorStore((s) => s.setPlaying);
@@ -25,6 +26,14 @@ export default function MediaPreview() {
   useEffect(() => {
     cutsRef.current = cuts;
   }, [cuts]);
+
+  // defaultPlaybackRate survives the element reloading a new source.
+  useEffect(() => {
+    const media = mediaRef.current;
+    if (!media) return;
+    media.defaultPlaybackRate = playbackRate;
+    media.playbackRate = playbackRate;
+  }, [playbackRate, mediaUrl, mediaKind]);
 
   const refCb = useCallback(
     (el: HTMLMediaElement | null) => {

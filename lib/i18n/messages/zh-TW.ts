@@ -106,6 +106,7 @@ export const zhTW: Record<MessageKey, string> = {
   "timeline.back5": "倒退 5 秒",
   "timeline.playPause": "播放 / 暫停（空白鍵）",
   "timeline.forward5": "前進 5 秒",
+  "timeline.playbackSpeed": "播放速度",
   "timeline.split": "分割",
   "timeline.splitTitle": "在播放頭位置分割片段 (S)",
   "timeline.splitDisabled": "將播放頭移到保留區域上才能分割",

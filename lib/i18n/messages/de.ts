@@ -106,6 +106,7 @@ export const de: Record<MessageKey, string> = {
   "timeline.back5": "5 s zurück",
   "timeline.playPause": "Wiedergabe / Pause (Leertaste)",
   "timeline.forward5": "5 s vor",
+  "timeline.playbackSpeed": "Wiedergabegeschwindigkeit",
   "timeline.split": "Teilen",
   "timeline.splitTitle": "Clip an der Abspielposition teilen (S)",
   "timeline.splitDisabled": "Bewege die Abspielposition auf einen behaltenen Bereich, um zu teilen",

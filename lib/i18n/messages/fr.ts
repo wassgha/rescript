@@ -106,6 +106,7 @@ export const fr: Record<MessageKey, string> = {
   "timeline.back5": "Reculer de 5 s",
   "timeline.playPause": "Lecture / pause (espace)",
   "timeline.forward5": "Avancer de 5 s",
+  "timeline.playbackSpeed": "Vitesse de lecture",
   "timeline.split": "Scinder",
   "timeline.splitTitle": "Scinder le clip à la tête de lecture (S)",
   "timeline.splitDisabled": "Placez la tête de lecture sur une zone conservée pour scinder",

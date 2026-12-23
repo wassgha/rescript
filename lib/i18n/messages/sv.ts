@@ -104,6 +104,7 @@ export const sv: Record<MessageKey, string> = {
   "timeline.back5": "Bakåt 5 s",
   "timeline.playPause": "Spela upp / pausa (mellanslag)",
   "timeline.forward5": "Framåt 5 s",
+  "timeline.playbackSpeed": "Uppspelningshastighet",
   "timeline.split": "Dela",
   "timeline.splitTitle": "Dela klippet vid uppspelningspositionen (S)",
   "timeline.splitDisabled": "Flytta uppspelningspositionen till ett område som behålls för att dela",
