@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/store";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
+import OverlayLayer from "./OverlayLayer";
 
 /**
  * Owns the <video>/<audio> element and the cut-skipping playback loop.
@@ -21,8 +22,31 @@ export default function MediaPreview() {
   const cuts = useCutRanges();
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stage, setStage] = useState({ width: 0, height: 0 });
+  /** Intrinsic video frame pixel size, known after metadata loads. */
+  const [measuredFrame, setMeasuredFrame] = useState<{
+    url: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  // Derived so a new media source never reuses the previous frame's size.
+  const frame =
+    measuredFrame && measuredFrame.url === mediaUrl ? measuredFrame : null;
   const isAudio = mediaKind === "audio";
   const cutsRef = useRef(cuts);
+
+  // Track the available stage size so the video box (and the overlay layer
+  // above it) always matches the rendered frame exactly.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setStage({ width: el.clientWidth, height: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mediaUrl, isAudio]);
   useEffect(() => {
     cutsRef.current = cuts;
   }, [cuts]);
@@ -79,6 +103,13 @@ export default function MediaPreview() {
 
   if (!mediaUrl) return null;
 
+  const aspect = frame && frame.height > 0 ? frame.width / frame.height : 16 / 9;
+  const boxWidth =
+    frame && stage.width > 0 && stage.height > 0
+      ? Math.min(stage.width, stage.height * aspect)
+      : 0;
+  const boxHeight = boxWidth / aspect;
+
   if (isAudio) {
     return (
       <audio
@@ -95,17 +126,43 @@ export default function MediaPreview() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-zinc-50/70 p-3 sm:p-4 dark:bg-zinc-950/70">
-      <div className="flex min-h-0 flex-1 items-center justify-center">
-        <video
-          ref={refCb}
-          src={mediaUrl}
-          playsInline
-          onClick={togglePlay}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          className="max-h-full max-w-full cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40"
-        />
+      <div
+        ref={stageRef}
+        className="flex min-h-0 flex-1 items-center justify-center"
+      >
+        <div
+          className="relative"
+          style={boxWidth > 0 ? { width: boxWidth, height: boxHeight } : undefined}
+        >
+          <video
+            ref={refCb}
+            src={mediaUrl}
+            playsInline
+            onClick={() => {
+              useEditorStore.getState().setSelectedOverlayId(null);
+              togglePlay();
+            }}
+            onLoadedMetadata={(e) => {
+              setDuration(e.currentTarget.duration);
+              const video = e.currentTarget;
+              if (video.videoWidth > 0 && video.videoHeight > 0) {
+                setMeasuredFrame({
+                  url: mediaUrl ?? "",
+                  width: video.videoWidth,
+                  height: video.videoHeight,
+                });
+              }
+            }}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            className={`block cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40 ${
+              boxWidth > 0 ? "h-full w-full" : "max-h-full max-w-full"
+            }`}
+          />
+          {boxWidth > 0 && frame && (
+            <OverlayLayer frameWidth={frame.width} frameHeight={frame.height} />
+          )}
+        </div>
       </div>
     </div>
   );

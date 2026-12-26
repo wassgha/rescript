@@ -12,9 +12,11 @@ import {
   parseVideoFrameRate,
   progressRatio,
   type AudioExportOptions,
+  type ExportOverlayInput,
   type ExportPlan,
   type FrameRate,
   type VideoExportOptions,
+  type VideoOverlayExport,
 } from "./exportArgs";
 import { setVideoFrameRate } from "./media";
 
@@ -433,7 +435,12 @@ export async function exportVideo(
     withAudio = true,
     format = "mp4",
     resolution = "original",
-  }: VideoExportOptions = {}
+  }: VideoExportOptions = {},
+  overlayExport?: {
+    inputs: ExportOverlayInput[];
+    frameWidth: number;
+    frameHeight: number;
+  }
 ): Promise<Blob> {
   if (keepRanges.length === 0) {
     throw new Error(en["error.nothingToExport"]);
@@ -442,8 +449,46 @@ export async function exportVideo(
   // exports (Discord: "ffmpeg not starting" in the desktop app; browser OK).
   const ffmpeg = await getFFmpeg(exportCoreKind());
   const input = await ensureInput(ffmpeg, file);
-  const plan = buildVideoExport(keepRanges, { withAudio, format, resolution });
-  return renderPlan(ffmpeg, input, plan, editedDuration, onProgress, "error.videoExport");
+  const inputs = overlayExport?.inputs ?? [];
+  const overlaySpec: VideoOverlayExport | undefined =
+    overlayExport && inputs.length > 0
+      ? {
+          overlays: inputs.map((entry) => entry.overlay),
+          frameWidth: overlayExport.frameWidth,
+          frameHeight: overlayExport.frameHeight,
+        }
+      : undefined;
+  const plan = buildVideoExport(
+    keepRanges,
+    { withAudio, format, resolution },
+    {},
+    overlaySpec
+  );
+  const overlayPaths: string[] = [];
+  try {
+    for (let i = 0; i < inputs.length; i++) {
+      const path = `overlay_${i}${inputs[i].ext}`;
+      await ffmpeg.writeFile(path, inputs[i].data);
+      overlayPaths.push(path);
+    }
+    return await renderPlan(
+      ffmpeg,
+      input,
+      plan,
+      editedDuration,
+      onProgress,
+      "error.videoExport",
+      overlayPaths
+    );
+  } finally {
+    for (const path of overlayPaths) {
+      try {
+        await ffmpeg.deleteFile(path);
+      } catch {
+        // Already removed with the worker.
+      }
+    }
+  }
 }
 
 /**
@@ -473,7 +518,8 @@ async function renderPlan(
   plan: ExportPlan,
   editedDuration: number,
   onProgress: (ratio: number) => void,
-  failureKey: "error.videoExport" | "error.audioExport"
+  failureKey: "error.videoExport" | "error.audioExport",
+  extraInputs: string[] = []
 ): Promise<Blob> {
   const out = `output.${plan.ext}`;
   const progressHandler = ({ time }: { progress: number; time: number }) => {
@@ -484,6 +530,7 @@ async function renderPlan(
   try {
     const code = await execWithWatchdog(ffmpeg, [
       "-i", input,
+      ...extraInputs.flatMap((path) => ["-i", path]),
       "-filter_complex", plan.filter,
       ...plan.streamArgs,
       ...plan.codecArgs,

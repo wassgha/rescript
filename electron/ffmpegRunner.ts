@@ -41,7 +41,7 @@ export const REQUIRED_ENCODERS = [
   "libmp3lame",
   "pcm_s16le",
 ];
-export const REQUIRED_FILTERS = ["trim", "atrim", "concat", "scale"];
+export const REQUIRED_FILTERS = ["trim", "atrim", "concat", "scale", "overlay"];
 
 const STDERR_TAIL_BYTES = 64 * 1024;
 
@@ -224,7 +224,10 @@ export function nativeExportArgs(
   graphPath: string,
   plan: ExportPlan,
   out: string,
-  { hardwareDecode = false }: { hardwareDecode?: boolean } = {}
+  {
+    hardwareDecode = false,
+    overlayInputs = [],
+  }: { hardwareDecode?: boolean; overlayInputs?: string[] } = {}
 ): string[] {
   return [
     // Decoded frames still come back to system memory (no
@@ -232,6 +235,8 @@ export function nativeExportArgs(
     // stream VideoToolbox can't decode quietly falls back to software.
     ...(hardwareDecode ? ["-hwaccel", "videotoolbox"] : []),
     "-i", input,
+    // Overlay images follow in filtergraph input order ([1:v], [2:v], ...).
+    ...overlayInputs.flatMap((path) => ["-i", path]),
     "-filter_complex_script", graphPath,
     ...plan.streamArgs,
     ...plan.codecArgs,

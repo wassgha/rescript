@@ -37,6 +37,28 @@ body {
 }
 
 /*
+ * Image-library drag state over selected transcript words: a dashed hint on
+ * any selection while an image is dragged, and a strong drop target while the
+ * pointer is over the selected text.
+ */
+.transcript-words[data-asset-drag="armed"] [data-wid][data-sel] {
+  border-radius: 2px;
+  outline: 1px dashed rgb(129 140 248 / 0.85);
+  outline-offset: 1px;
+}
+.transcript-words[data-asset-drag="over"] [data-wid][data-sel] {
+  background-color: rgb(129 140 248 / 0.42);
+  border-radius: 2px;
+  outline: 2px solid rgb(79 70 229);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgb(99 102 241 / 0.16);
+}
+.transcript-words[data-asset-drag="over"] [data-wid][data-sel].word-deleted {
+  background-color: rgb(253 186 186 / 0.65);
+  outline-color: rgb(220 38 38);
+}
+
+/*
  * Electron (macOS): the shell hides the native title bar, so the page supplies
  * the window's drag handle instead. Every interactive element inside a
  * .app-drag region must opt out with .app-no-drag, or its clicks turn into
@@ -136,6 +158,14 @@ body {
 }
 .dark .transcript-words [data-wid][data-sel].word-deleted {
   background-color: rgb(153 27 27 / 0.55);
+}
+.dark .transcript-words[data-asset-drag="armed"] [data-wid][data-sel] {
+  outline-color: rgb(129 140 248 / 0.8);
+}
+.dark .transcript-words[data-asset-drag="over"] [data-wid][data-sel] {
+  background-color: rgb(67 56 202 / 0.6);
+  outline-color: rgb(165 180 252);
+  box-shadow: 0 0 0 4px rgb(129 140 248 / 0.22);
 }
 
 .dark .scrollbar-thin {

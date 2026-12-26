@@ -4,6 +4,7 @@
  */
 import { readFileSync, writeFileSync } from "fs";
 import { resolve } from "path";
+import { XMLValidator } from "fast-xml-parser";
 import {
   buildNleTimeline,
   mediaFileUrl,
@@ -147,6 +148,110 @@ async function main() {
     "one fcpxml asset-clip per keep range"
   );
   console.log("fcpxml: ok");
+}
+
+{
+  // Image overlays become editable image clips on tracks above V1, timed to
+  // the edited timeline (cuts removed).
+  const overlayOptions = {
+    keepRanges: keeps, // [0,1) + [2,3.5) -> edited 0..1 and 1..2.5
+    duration: 5,
+    mediaFileName: "interview.mp4",
+    frameRate: "30" as const,
+    withVideo: true,
+    withAudio: true,
+    overlays: [
+      // Partly inside keep 1: 0.5..1.0 -> timeline 0.5..1.0 (frames 15..30).
+      { name: "logo.png", width: 400, height: 200, start: 0.5, end: 1.5 },
+      // Spans the cut: 0.5..1.0 + 2.0..2.5 -> timeline 0.5..1.0 and 1.0..1.5.
+      { name: "my banner.jpg", width: 800, height: 200, start: 0.5, end: 2.5 },
+      // Fully inside removed media: no clip at all.
+      { name: "gone.png", width: 10, height: 10, start: 1.2, end: 1.8 },
+    ],
+  };
+  const built = buildNleTimeline(overlayOptions);
+  const videoTracks = built.tracks.filter((t) => t.kind === "video");
+  assert(videoTracks.length === 3, "overlay lanes: V1 + V2 + V3");
+  assert(
+    videoTracks[1].name === "V2" && videoTracks[2].name === "V3",
+    "overlay track names"
+  );
+
+  const premiere = serializeTimelineXml(overlayOptions, "premiere");
+  assert(premiere.includes("<name>logo.png</name>"), "xml image name");
+  assert(
+    premiere.includes("<pathurl>file:///my%20banner.jpg</pathurl>"),
+    "xml image url encodes spaces"
+  );
+  assert(
+    !premiere.includes("gone.png"),
+    "overlay hidden inside a cut is dropped"
+  );
+  assert(
+    premiere.match(/<stillframe>TRUE<\/stillframe>/g)?.length === 3,
+    "stillframe only on the three overlay clips"
+  );
+  assert(
+    premiere.includes("<start>15</start>\n            <end>30</end>"),
+    "overlay start/end in timeline frames"
+  );
+  assert(
+    premiere.includes("<in>0</in>\n            <out>15</out>"),
+    "overlay source range starts at frame 0"
+  );
+  assert(
+    premiere.includes("<start>30</start>\n            <end>45</end>"),
+    "cut-spanning overlay split at the edit point"
+  );
+  assert(
+    XMLValidator.validate(premiere) === true,
+    "premiere xml is well-formed"
+  );
+  // Overlay video tracks carry no audio: no empty audio tracks may be left and
+  // the remaining audio clips' track indices must be contiguous (A1 = track 2).
+  const audioSection = premiere.slice(
+    premiere.indexOf("\n      <audio>\n"),
+    premiere.lastIndexOf("\n      </audio>")
+  );
+  assert(audioSection.length > 0, "audio section present");
+  assert(!/<track>\s*<\/track>/.test(audioSection), "no empty audio tracks");
+  assert(
+    /<trackindex>2<\/trackindex>/.test(audioSection) &&
+      !/<trackindex>[3-9]\d*<\/trackindex>/.test(audioSection),
+    "audio track indices renumbered after dropping empty tracks"
+  );
+
+  const resolve = serializeTimelineXml(overlayOptions, "resolve");
+  assert(
+    resolve.includes("<pathurl>file://localhost/logo.png</pathurl>"),
+    "resolve image url"
+  );
+  assert(
+    resolve.match(/<stillframe>TRUE<\/stillframe>/g)?.length === 3,
+    "resolve stillframe marks overlay clips"
+  );
+  assert(XMLValidator.validate(resolve) === true, "resolve xml is well-formed");
+
+  const fcpx = serializeTimelineXml(overlayOptions, "fcpx");
+  assert(fcpx.includes('name="logo.png"'), "fcpxml image name");
+  assert(fcpx.includes('src="file:///my%20banner.jpg"'), "fcpxml image src");
+  assert(fcpx.includes('lane="1"'), "fcpxml overlay in lane 1");
+  assert(fcpx.includes('lane="2"'), "fcpxml second overlay lane");
+  assert(fcpx.includes('offset="1/2s"'), "fcpxml overlay offset");
+  assert(fcpx.includes('duration="1/2s"'), "fcpxml overlay duration");
+  assert(
+    fcpx.match(/<asset-clip/g)?.length === 2 + 3,
+    "fcpxml spine clips + connected overlay clips"
+  );
+  assert(XMLValidator.validate(fcpx) === true, "fcpxml is well-formed");
+
+  const audioOnly = buildNleTimeline({
+    ...overlayOptions,
+    withVideo: false,
+    withAudio: true,
+  });
+  assert(audioOnly.tracks.length === 1, "audio-only ignores overlays");
+  console.log("overlay xml export: ok");
 }
 
 {
