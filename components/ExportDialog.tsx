@@ -16,11 +16,20 @@ import { trackEvent } from "@/lib/telemetry";
 import { formatTime, getCutRanges, getEditedDuration, getKeepRanges } from "@/lib/edits";
 import {
   defaultExportResolution,
+  MAX_EXPORT_OVERLAYS,
+  MAX_OVERLAY_TOTAL_BYTES,
   type AudioExportFormat,
   type VideoExportFormat,
   type VideoExportResolution,
 } from "@/lib/exportArgs";
-import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
+import {
+  activeMediaEngine,
+  exportMedia,
+  type MediaEngine,
+  type MediaOverlayInput,
+} from "@/lib/mediaEngine";
+import { overlayIntersectsRange } from "@/lib/overlays";
+import { imageExtensionForMime } from "@/lib/imageAssets";
 import {
   discardNativeExport,
   revealNativeExport,
@@ -256,6 +265,62 @@ export default function ExportDialog() {
 
     setError(null);
     setProgress(0);
+
+    // Gather image overlays for video exports before starting: the blobs are
+    // read into bytes here so both engines get the same validated payload.
+    const keeps = getKeepRanges(cuts, duration);
+    const live = useEditorStore.getState();
+    let overlayInputs: MediaOverlayInput[] | undefined;
+    let frameWidth = 0;
+    let frameHeight = 0;
+    if (activeTab === "video" && live.overlays.length > 0) {
+      frameWidth = sourceVideo?.videoWidth ?? 0;
+      frameHeight = sourceVideo?.videoHeight ?? 0;
+      if (!frameWidth || !frameHeight) {
+        setError(en["overlay.exportUnavailable"]);
+        return;
+      }
+      const assetsById = new Map(live.assets.map((asset) => [asset.id, asset]));
+      const inputs: MediaOverlayInput[] = [];
+      try {
+        let totalBytes = 0;
+        for (const overlay of live.overlays) {
+          // Overlays fully inside cuts never reach the edited video.
+          if (!overlayIntersectsRange(overlay, keeps)) continue;
+          const asset = assetsById.get(overlay.assetId);
+          if (!asset) continue;
+          const data = new Uint8Array(await asset.blob.arrayBuffer());
+          totalBytes += data.byteLength;
+          // Same limits both engines enforce, checked here so the web export
+          // fails with a clear message instead of silently diverging.
+          if (
+            inputs.length >= MAX_EXPORT_OVERLAYS ||
+            totalBytes > MAX_OVERLAY_TOTAL_BYTES
+          ) {
+            setError(en["overlay.exportTooLarge"]);
+            return;
+          }
+          inputs.push({
+            overlay: {
+              start: overlay.start,
+              end: overlay.end,
+              x: overlay.x,
+              y: overlay.y,
+              width: overlay.width,
+              height: overlay.height,
+            },
+            ext: imageExtensionForMime(asset.mime),
+            data,
+          });
+        }
+      } catch (err) {
+        reportError(err, "export-overlays");
+        setError(en["error.videoExport"]);
+        return;
+      }
+      if (inputs.length > 0) overlayInputs = inputs;
+    }
+
     // Free the previous render (a temp file on desktop) before making another.
     setExportResult(null);
     setStatus("exporting");
@@ -264,7 +329,6 @@ export default function ExportDialog() {
     const stillCurrent = () => useEditorStore.getState().videoFile === videoFile;
     try {
       setRenderEngine(await activeMediaEngine());
-      const keeps = getKeepRanges(cuts, duration);
       const result = await exportMedia(
         videoFile,
         keeps,
@@ -277,6 +341,9 @@ export default function ExportDialog() {
               withAudio: hasAudioTrack,
               format: videoFormat,
               resolution,
+              ...(overlayInputs
+                ? { overlays: overlayInputs, frameWidth, frameHeight }
+                : {}),
             }
       );
       setRenderEngine(result.engine);
@@ -323,6 +390,7 @@ export default function ExportDialog() {
     audioFormat,
     videoFormat,
     resolution,
+    sourceVideo,
     setStatus,
     setExportResult,
   ]);
@@ -397,7 +465,23 @@ export default function ExportDialog() {
     setError(null);
     try {
       const keeps = getKeepRanges(cuts, duration);
-      const videoEl = useEditorStore.getState().videoEl;
+      const live = useEditorStore.getState();
+      const assetsById = new Map(live.assets.map((asset) => [asset.id, asset]));
+      const overlays = live.overlays.flatMap((overlay) => {
+        const asset = assetsById.get(overlay.assetId);
+        return asset
+          ? [
+              {
+                name: asset.name,
+                width: asset.width,
+                height: asset.height,
+                start: overlay.start,
+                end: overlay.end,
+              },
+            ]
+          : [];
+      });
+      const videoEl = live.videoEl;
       const width =
         videoEl && "videoWidth" in videoEl
           ? (videoEl as HTMLVideoElement).videoWidth || 1920
@@ -417,6 +501,7 @@ export default function ExportDialog() {
         width,
         height,
         sourceFrameRate,
+        overlays,
       });
       trackEvent("export_completed", { kind: "timeline", format: timelineFormat });
     } catch (err) {

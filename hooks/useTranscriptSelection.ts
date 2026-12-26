@@ -134,6 +134,27 @@ export function useTranscriptSelection({
     cutOutIdsRef.current = cutOutIds;
   }, [cutOutIds]);
 
+  // A media-library image drag must not clear or rewrite the text selection.
+  // Watch the store's drag state so the mouse bookkeeping recovers when the
+  // drag ends without a mouseup (as HTML5 drag-and-drop usually does).
+  const draggingAssetRef = useRef(false);
+  const suppressMouseUpRef = useRef(false);
+  useEffect(() => {
+    return useEditorStore.subscribe((state) => {
+      const dragging = state.draggingAssetId != null;
+      if (dragging === draggingAssetRef.current) return;
+      draggingAssetRef.current = dragging;
+      if (dragging) {
+        suppressMouseUpRef.current = true;
+        return;
+      }
+      mouseDownRef.current = false;
+      window.setTimeout(() => {
+        suppressMouseUpRef.current = false;
+      }, 0);
+    });
+  }, []);
+
   const clearMarks = useCallback(() => {
     for (const el of markedRef.current) el.removeAttribute("data-sel");
     markedRef.current.clear();
@@ -219,6 +240,8 @@ export function useTranscriptSelection({
 
     const updateFromNativeSelection = (mode: SelectionSyncMode) => {
       if (freezeSelectionRef.current) return;
+      // Dropping an image onto the selection reads it at drop time; keep it.
+      if (useEditorStore.getState().draggingAssetId != null) return;
       // The screen-reader textarea syncs its own selection into the store;
       // the document selection is meaningless while it has focus.
       if (document.activeElement?.hasAttribute("data-transcript-text")) return;
@@ -258,7 +281,13 @@ export function useTranscriptSelection({
     };
 
     const onMouseUp = (e: MouseEvent) => {
+      if (suppressMouseUpRef.current) {
+        suppressMouseUpRef.current = false;
+        mouseDownRef.current = false;
+        return;
+      }
       if (!mouseDownRef.current) return;
+      if (useEditorStore.getState().draggingAssetId != null) return;
       mouseDownRef.current = false;
 
       const sel = window.getSelection();

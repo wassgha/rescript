@@ -20,10 +20,11 @@ import TopBar from "./TopBar";
 import DesktopAppBanner from "./DesktopAppBanner";
 import UploadScreen from "./UploadScreen";
 import TranscriptPanel from "./TranscriptPanel";
+import MediaLibraryPanel from "./MediaLibraryPanel";
 import MediaPreview from "./MediaPreview";
 import Timeline from "./Timeline";
 import ExportDialog from "./ExportDialog";
-import { Download, Redo2, RefreshCw, Undo2, Users } from "lucide-react";
+import { Download, Image as ImageIcon, Redo2, RefreshCw, Undo2, Users } from "lucide-react";
 import LogoLoader from "./LogoLoader";
 import SettingsMenu from "./SettingsMenu";
 import ModelSelector, {
@@ -148,7 +149,9 @@ export default function Editor() {
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
   const setExportOpen = useEditorStore((s) => s.setExportOpen);
+  const assetCount = useEditorStore((s) => s.assets.length);
 
+  const [mediaOpen, setMediaOpen] = useState(false);
   const [modeTransitioning, setModeTransitioning] = useState(false);
   const wasIdle = useRef(status === "idle");
 
@@ -375,6 +378,11 @@ export default function Editor() {
     const handler = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
       const s = useEditorStore.getState();
+      if (e.key === "Escape" && s.selectedOverlayId != null) {
+        e.preventDefault();
+        s.setSelectedOverlayId(null);
+        return;
+      }
       if (e.code === "Space" && s.videoEl && !s.exportOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -401,9 +409,15 @@ export default function Editor() {
         s.status === "ready" &&
         !s.exportOpen
       ) {
-        // Cut region selected → restore it (also covers cut words clicked on
-        // the timeline, which select their cut). Kept words → cut them. Clip
-        // selected with no words → delete the clip.
+        // Image overlay selected → remove it. Cut region selected → restore it
+        // (also covers cut words clicked on the timeline, which select their
+        // cut). Kept words → cut them. Clip selected with no words → delete it.
+        if (s.selectedOverlayId != null) {
+          e.preventDefault();
+          e.stopPropagation();
+          s.removeOverlay(s.selectedOverlayId);
+          return;
+        }
         if (s.selectedCutIndex != null) {
           e.preventDefault();
           e.stopPropagation();
@@ -450,7 +464,28 @@ export default function Editor() {
   }, []);
 
   return (
-    <div className="relative flex h-dvh flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div
+      className="relative flex h-dvh flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100"
+      onDragOver={(e) => {
+        // Never let the browser navigate away to a file dropped outside a
+        // real drop zone (the upload screen and the media library).
+        if (
+          !e.defaultPrevented &&
+          Array.from(e.dataTransfer.types).includes("Files")
+        ) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "none";
+        }
+      }}
+      onDrop={(e) => {
+        if (
+          !e.defaultPrevented &&
+          Array.from(e.dataTransfer.types).includes("Files")
+        ) {
+          e.preventDefault();
+        }
+      }}
+    >
       <DesktopAppBanner />
       {status === "idle" ? (
         <>
@@ -520,6 +555,26 @@ export default function Editor() {
               />
             </ModelSelector>
             <button
+              onClick={() => setMediaOpen((open) => !open)}
+              // Keep any selected transcript text so it can receive a drop.
+              onMouseDown={(e) => e.preventDefault()}
+              title={t("media.openTitle")}
+              aria-pressed={mediaOpen}
+              className={`ml-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition ${
+                mediaOpen
+                  ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              }`}
+            >
+              <ImageIcon size={14} />
+              <span className="hidden sm:inline">{t("media.open")}</span>
+              {assetCount > 0 && (
+                <span className="rounded-full bg-zinc-200 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                  {assetCount}
+                </span>
+              )}
+            </button>
+            <button
               onClick={() => setExportOpen(true)}
               disabled={status !== "ready" && status !== "exporting"}
               className="flex ml-1 h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition hover:bg-zinc-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
@@ -531,6 +586,9 @@ export default function Editor() {
             <SettingsMenu />
           </TopBar>
           <EditorWorkspace />
+          {mediaOpen && (
+            <MediaLibraryPanel onClose={() => setMediaOpen(false)} />
+          )}
           <Timeline />
         </>
       )}

@@ -17,7 +17,14 @@ import {
   isSpeakerCountPreference,
   type SpeakerCountPreference,
 } from "./diarize";
-import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "./types";
+import type {
+  ImageOverlay,
+  ManualCut,
+  SceneBoundary,
+  SpeakerInfo,
+  StoredImageAsset,
+  Word,
+} from "./types";
 
 const DB_NAME = "rescript-projects";
 const DB_VERSION = 1;
@@ -53,6 +60,10 @@ export interface ProjectRecord extends ProjectMeta {
   sceneBoundaries?: SceneBoundary[];
   /** Named speakers (optional for older saves — derived from words when missing). */
   speakers?: SpeakerInfo[];
+  /** Image library assets (optional for older saves). */
+  assets?: StoredImageAsset[];
+  /** Image overlays timed in original media seconds (optional for older saves). */
+  overlays?: ImageOverlay[];
   /** Selected speaker count preference (`null` = Auto, `1..6` = cap). */
   speakerCount?: SpeakerCountPreference;
   /** Original media bytes. */
@@ -203,6 +214,8 @@ export async function putProject(input: ProjectWrite): Promise<string> {
     manualCuts: input.manualCuts ?? [],
     sceneBoundaries: input.sceneBoundaries ?? [],
     speakers: input.speakers ?? [],
+    assets: input.assets ?? [],
+    overlays: input.overlays ?? [],
     speakerCount: isSpeakerCountPreference(input.speakerCount)
       ? input.speakerCount
       : null,

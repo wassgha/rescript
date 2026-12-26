@@ -4,6 +4,8 @@ import { create } from "zustand";
 import type {
   EditSnapshot,
   EditorStatus,
+  ImageAsset,
+  ImageOverlay,
   ManualCut,
   ProgressInfo,
   SceneBoundary,
@@ -11,6 +13,13 @@ import type {
   TimeRange,
   Word,
 } from "./types";
+import {
+  clampOverlayBox,
+  fitOverlayBox,
+  pruneOrphanOverlays,
+  reboxForAsset,
+  selectionTimeRange,
+} from "./overlays";
 import {
   addManualCut,
   applyWordBounds,
@@ -154,6 +163,15 @@ interface EditorState {
   speakers: SpeakerInfo[];
   manualCuts: ManualCut[];
   sceneBoundaries: SceneBoundary[];
+  /** Image library assets for the project (saved with the project, not undoable). */
+  assets: ImageAsset[];
+  /** Image overlays over the video, timed in original media seconds. */
+  overlays: ImageOverlay[];
+  selectedOverlayId: number | null;
+  nextAssetId: number;
+  nextOverlayId: number;
+  /** Image library asset currently being dragged onto the transcript, or null. */
+  draggingAssetId: number | null;
   showDeleted: boolean;
   past: EditSnapshot[];
   future: EditSnapshot[];
@@ -219,6 +237,36 @@ interface EditorState {
    * Used when the user brings their own SRT/VTT/JSON instead of Whisper.
    */
   importWords: (words: Word[], speakers?: SpeakerInfo[]) => void;
+  /** Add an image to the library; returns its id. Not undoable (like loading media). */
+  addAsset: (input: {
+    name: string;
+    mime: string;
+    width: number;
+    height: number;
+    blob: Blob;
+  }) => number;
+  /** Remove a library image and any overlays that use it. */
+  removeAsset: (id: number) => void;
+  /** Set the library asset being dragged (HTML5 drag-and-drop), or null. */
+  setDraggingAsset: (id: number | null) => void;
+  /**
+   * Create an image overlay spanning the selected (kept) transcript words.
+   * Returns the new overlay id, or null when the selection/asset is invalid.
+   */
+  createOverlayFromSelection: (assetId: number, wordIds: number[]) => number | null;
+  /** Move / resize an overlay box (normalized frame coordinates). */
+  updateOverlayBox: (
+    id: number,
+    box: Partial<Pick<ImageOverlay, "x" | "y" | "width" | "height">>
+  ) => void;
+  /** Change an overlay's [start, end) timing in original media seconds. */
+  setOverlayTiming: (id: number, start: number, end: number) => void;
+  /** Swap an overlay's image for another library asset, refitting its box. */
+  replaceOverlayAsset: (id: number, assetId: number) => void;
+  /** Remove an overlay. */
+  removeOverlay: (id: number) => void;
+  /** Select an overlay for editing (clears word/clip/cut selection when set). */
+  setSelectedOverlayId: (id: number | null) => void;
   /** Update per-word speaker ids in place while preserving edits, cuts, and splits. */
   applyDetectedSpeakers: (speakerIds: number[]) => void;
   /** Reset pipeline flags for an in-editor re-transcription run. */
@@ -320,12 +368,14 @@ function snapshotOf(s: {
   speakers: SpeakerInfo[];
   manualCuts: ManualCut[];
   sceneBoundaries: SceneBoundary[];
+  overlays: ImageOverlay[];
 }): EditSnapshot {
   return {
     words: s.words,
     speakers: s.speakers,
     manualCuts: s.manualCuts,
     sceneBoundaries: s.sceneBoundaries,
+    overlays: s.overlays,
   };
 }
 
@@ -334,8 +384,37 @@ function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
     a.words === b.words &&
     a.speakers === b.speakers &&
     a.manualCuts === b.manualCuts &&
-    a.sceneBoundaries === b.sceneBoundaries
+    a.sceneBoundaries === b.sceneBoundaries &&
+    a.overlays === b.overlays
   );
+}
+
+function videoFrameSize(el: HTMLMediaElement | null): { width: number; height: number } {
+  if (el && "videoWidth" in el) {
+    const video = el as HTMLVideoElement;
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      return { width: video.videoWidth, height: video.videoHeight };
+    }
+  }
+  return { width: 1920, height: 1080 };
+}
+
+function createAssetUrl(blob: Blob): string {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return "";
+  return URL.createObjectURL(blob);
+}
+
+function revokeAssetUrls(assets: ImageAsset[]): void {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  for (const asset of assets) {
+    if (asset.url.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(asset.url);
+      } catch {
+        // Already unloaded.
+      }
+    }
+  }
 }
 
 function maxId(items: Array<{ id: number }>, fallback = 1): number {
@@ -356,11 +435,14 @@ function pushEdit(
       | "speakers"
       | "manualCuts"
       | "sceneBoundaries"
+      | "overlays"
       | "selectedClipIndex"
       | "selectedCutIndex"
+      | "selectedOverlayId"
       | "selectedWordIds"
       | "nextManualCutId"
       | "nextBoundaryId"
+      | "nextOverlayId"
     >
   >
 ) {
@@ -401,6 +483,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   speakers: [],
   manualCuts: [],
   sceneBoundaries: [],
+  assets: [],
+  overlays: [],
+  selectedOverlayId: null,
+  nextAssetId: 1,
+  nextOverlayId: 1,
+  draggingAssetId: null,
   showDeleted: true,
   past: [],
   future: [],
@@ -432,6 +520,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const speakers = imported
       ? speakersFromWords(imported, options?.speakers ?? [])
       : [];
+    revokeAssetUrls(get().assets);
     set({
       videoFile: file,
       mediaUrl: URL.createObjectURL(file),
@@ -451,6 +540,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       speakers,
       manualCuts: [],
       sceneBoundaries: [],
+      assets: [],
+      overlays: [],
+      selectedOverlayId: null,
+      nextAssetId: 1,
+      nextOverlayId: 1,
+      draggingAssetId: null,
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -491,9 +586,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const prev = get().mediaUrl;
     if (prev) URL.revokeObjectURL(prev);
     releaseMediaResources(get().videoFile, get().exportResult);
+    revokeAssetUrls(get().assets);
     const manualCuts = record.manualCuts ?? [];
     const sceneBoundaries = record.sceneBoundaries ?? [];
     const speakers = speakersFromWords(record.words, record.speakers ?? []);
+    const assets: ImageAsset[] = (record.assets ?? []).map((asset) => ({
+      ...asset,
+      url: createAssetUrl(asset.blob),
+    }));
+    const overlays = pruneOrphanOverlays(
+      record.overlays ?? [],
+      new Set(assets.map((asset) => asset.id))
+    );
     set({
       videoFile: file,
       mediaUrl: URL.createObjectURL(file),
@@ -515,6 +619,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       speakers,
       manualCuts,
       sceneBoundaries,
+      assets,
+      overlays,
+      selectedOverlayId: null,
+      nextAssetId: maxId(assets, 1),
+      nextOverlayId: maxId(overlays, 1),
+      draggingAssetId: null,
       showDeleted: record.showDeleted,
       past: [],
       future: [],
@@ -620,6 +730,164 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
     bumpAutosave();
   },
+
+  addAsset: (input) => {
+    const s = get();
+    const id = s.nextAssetId;
+    const asset: ImageAsset = {
+      id,
+      name: input.name,
+      mime: input.mime,
+      width: input.width,
+      height: input.height,
+      blob: input.blob,
+      url: createAssetUrl(input.blob),
+    };
+    set({ assets: [...s.assets, asset], nextAssetId: id + 1 });
+    bumpAutosave();
+    return id;
+  },
+
+  removeAsset: (id) => {
+    const s = get();
+    const asset = s.assets.find((a) => a.id === id);
+    if (!asset) return;
+    if (asset.url.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(asset.url);
+      } catch {
+        // Already unloaded.
+      }
+    }
+    // Library images are not undoable, so overlays that show this image go
+    // away for good. Undo/redo also prune snapshots that still name it, so an
+    // undone deletion can never bring back an overlay with no image.
+    const overlays = s.overlays.filter((o) => o.assetId !== id);
+    const removedSelection =
+      s.selectedOverlayId != null &&
+      !overlays.some((o) => o.id === s.selectedOverlayId);
+    set({
+      assets: s.assets.filter((a) => a.id !== id),
+      overlays,
+      selectedOverlayId: removedSelection ? null : s.selectedOverlayId,
+      draggingAssetId: s.draggingAssetId === id ? null : s.draggingAssetId,
+      future: [],
+    });
+    bumpAutosave();
+  },
+
+  setDraggingAsset: (draggingAssetId) => {
+    if (get().draggingAssetId === draggingAssetId) return;
+    set({ draggingAssetId });
+  },
+
+  createOverlayFromSelection: (assetId, wordIds) => {
+    const s = get();
+    if (s.mediaKind !== "video") return null;
+    const asset = s.assets.find((a) => a.id === assetId);
+    if (!asset) return null;
+    const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
+    const range = selectionTimeRange(s.words, wordIds, cuts, s.duration);
+    if (!range) return null;
+    const frame = videoFrameSize(s.videoEl);
+    const box = fitOverlayBox(asset.width, asset.height, frame.width, frame.height);
+    const id = s.nextOverlayId;
+    const overlay: ImageOverlay = {
+      id,
+      assetId,
+      start: range.start,
+      end: range.end,
+      ...box,
+    };
+    pushEdit(get, set, {
+      overlays: [...s.overlays, overlay],
+      nextOverlayId: id + 1,
+      selectedOverlayId: id,
+      selectedWordIds: [],
+      selectedCutIndex: null,
+      selectedClipIndex: null,
+    });
+    get().seekTo(range.start);
+    return id;
+  },
+
+  updateOverlayBox: (id, box) => {
+    const s = get();
+    const current = s.overlays.find((o) => o.id === id);
+    if (!current) return;
+    const updated: ImageOverlay = {
+      ...current,
+      ...clampOverlayBox({ ...current, ...box }),
+    };
+    if (
+      Math.abs(updated.x - current.x) < 1e-6 &&
+      Math.abs(updated.y - current.y) < 1e-6 &&
+      Math.abs(updated.width - current.width) < 1e-6 &&
+      Math.abs(updated.height - current.height) < 1e-6
+    ) {
+      return;
+    }
+    pushEdit(get, set, {
+      overlays: s.overlays.map((o) => (o.id === id ? updated : o)),
+    });
+  },
+
+  setOverlayTiming: (id, start, end) => {
+    const s = get();
+    const current = s.overlays.find((o) => o.id === id);
+    if (!current || s.duration <= 0) return;
+    const nextStart = Math.max(0, Math.min(start, s.duration));
+    const nextEnd = Math.max(0, Math.min(end, s.duration));
+    if (nextEnd - nextStart < 1e-3) return;
+    if (
+      Math.abs(nextStart - current.start) < 1e-4 &&
+      Math.abs(nextEnd - current.end) < 1e-4
+    ) {
+      return;
+    }
+    pushEdit(get, set, {
+      overlays: s.overlays.map((o) =>
+        o.id === id ? { ...o, start: nextStart, end: nextEnd } : o
+      ),
+    });
+  },
+
+  replaceOverlayAsset: (id, assetId) => {
+    const s = get();
+    const current = s.overlays.find((o) => o.id === id);
+    const asset = s.assets.find((a) => a.id === assetId);
+    if (!current || !asset) return;
+    const frame = videoFrameSize(s.videoEl);
+    const box = reboxForAsset(current, asset.width, asset.height, frame.width, frame.height);
+    const next: ImageOverlay = { ...current, assetId, ...box };
+    if (
+      next.assetId === current.assetId &&
+      Math.abs(next.width - current.width) < 1e-6 &&
+      Math.abs(next.height - current.height) < 1e-6
+    ) {
+      return;
+    }
+    pushEdit(get, set, {
+      overlays: s.overlays.map((o) => (o.id === id ? next : o)),
+    });
+  },
+
+  removeOverlay: (id) => {
+    const s = get();
+    if (!s.overlays.some((o) => o.id === id)) return;
+    pushEdit(get, set, {
+      overlays: s.overlays.filter((o) => o.id !== id),
+      selectedOverlayId: s.selectedOverlayId === id ? null : s.selectedOverlayId,
+    });
+  },
+
+  setSelectedOverlayId: (selectedOverlayId) =>
+    set({
+      selectedOverlayId,
+      ...(selectedOverlayId != null
+        ? { selectedWordIds: [], selectedCutIndex: null, selectedClipIndex: null }
+        : {}),
+    }),
 
   applyDetectedSpeakers: (speakerIds) => {
     const s = get();
@@ -963,13 +1231,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setSelectedClipIndex: (selectedClipIndex) =>
     set({
       selectedClipIndex,
-      ...(selectedClipIndex != null ? { selectedCutIndex: null } : {}),
+      ...(selectedClipIndex != null
+        ? { selectedCutIndex: null, selectedOverlayId: null }
+        : {}),
     }),
 
   setSelectedCutIndex: (selectedCutIndex) =>
     set({
       selectedCutIndex,
-      ...(selectedCutIndex != null ? { selectedClipIndex: null } : {}),
+      ...(selectedCutIndex != null
+        ? { selectedClipIndex: null, selectedOverlayId: null }
+        : {}),
     }),
 
   setSelectedWords: (selectedWordIds) =>
@@ -977,7 +1249,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedWordIds,
       // A fresh word selection from the transcript supersedes a prior cut pick.
       // Timeline cut-word clicks re-select the cut afterward.
-      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null } : {}),
+      ...(selectedWordIds.length > 0
+        ? { selectedCutIndex: null, selectedOverlayId: null }
+        : {}),
     }),
 
   beginGesture: () => {
@@ -1003,8 +1277,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   undo: () => {
-    const { past, future, words, speakers, manualCuts, sceneBoundaries } =
-      get();
+    const {
+      past,
+      future,
+      words,
+      speakers,
+      manualCuts,
+      sceneBoundaries,
+      overlays,
+      assets,
+    } = get();
     if (past.length === 0) return;
     const prev = past[past.length - 1];
     set({
@@ -1012,21 +1294,34 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       speakers: prev.speakers,
       manualCuts: prev.manualCuts,
       sceneBoundaries: prev.sceneBoundaries,
+      overlays: pruneOrphanOverlays(
+        prev.overlays,
+        new Set(assets.map((asset) => asset.id))
+      ),
       past: past.slice(0, -1),
       future: [
-        { words, speakers, manualCuts, sceneBoundaries },
+        { words, speakers, manualCuts, sceneBoundaries, overlays },
         ...future,
       ],
       selectedClipIndex: null,
       selectedCutIndex: null,
+      selectedOverlayId: null,
       selectedWordIds: [],
       gestureActive: false,
     });
     bumpAutosave();
   },
   redo: () => {
-    const { past, future, words, speakers, manualCuts, sceneBoundaries } =
-      get();
+    const {
+      past,
+      future,
+      words,
+      speakers,
+      manualCuts,
+      sceneBoundaries,
+      overlays,
+      assets,
+    } = get();
     if (future.length === 0) return;
     const next = future[0];
     set({
@@ -1034,10 +1329,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       speakers: next.speakers,
       manualCuts: next.manualCuts,
       sceneBoundaries: next.sceneBoundaries,
+      overlays: pruneOrphanOverlays(
+        next.overlays,
+        new Set(assets.map((asset) => asset.id))
+      ),
       future: future.slice(1),
-      past: pushHistory(past, { words, speakers, manualCuts, sceneBoundaries }),
+      past: pushHistory(past, {
+        words,
+        speakers,
+        manualCuts,
+        sceneBoundaries,
+        overlays,
+      }),
       selectedClipIndex: null,
       selectedCutIndex: null,
+      selectedOverlayId: null,
       selectedWordIds: [],
       gestureActive: false,
     });
@@ -1082,9 +1388,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setExportOpen: (exportOpen) => set({ exportOpen }),
 
   reset: () => {
-    const { mediaUrl, videoFile, exportResult } = get();
+    const { mediaUrl, videoFile, exportResult, assets } = get();
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     releaseMediaResources(videoFile, exportResult);
+    revokeAssetUrls(assets);
     set({
       videoFile: null,
       mediaUrl: null,
@@ -1106,6 +1413,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       speakers: [],
       manualCuts: [],
       sceneBoundaries: [],
+      assets: [],
+      overlays: [],
+      selectedOverlayId: null,
+      nextAssetId: 1,
+      nextOverlayId: 1,
+      draggingAssetId: null,
       past: [],
       future: [],
       selectedClipIndex: null,

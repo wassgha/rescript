@@ -44,12 +44,52 @@ export interface SpeakerInfo {
   name: string;
 }
 
+/** An image the user added to the project's media library. */
+export interface ImageAsset {
+  id: number;
+  name: string;
+  /** Image MIME type (PNG, JPEG, WebP, GIF). */
+  mime: string;
+  /** Intrinsic pixel size. */
+  width: number;
+  height: number;
+  /** Object URL for previews and thumbnails (runtime only, not persisted). */
+  url: string;
+  /** Original file bytes, persisted with the project and used for export. */
+  blob: Blob;
+}
+
+/** An image asset without its runtime URL, as stored in a project record. */
+export type StoredImageAsset = Omit<ImageAsset, "url">;
+
+/**
+ * A visual image overlay shown over the video for a range of original media
+ * time. The box is normalized to the video frame (all values 0..1).
+ */
+export interface ImageOverlay {
+  id: number;
+  assetId: number;
+  /** Start time in seconds (original media time, inclusive). */
+  start: number;
+  /** End time in seconds (original media time, exclusive). */
+  end: number;
+  /** Left edge as a fraction of the frame width. */
+  x: number;
+  /** Top edge as a fraction of the frame height. */
+  y: number;
+  /** Width as a fraction of the frame width. */
+  width: number;
+  /** Height as a fraction of the frame height. */
+  height: number;
+}
+
 /** Snapshot of all edit state for undo/redo. */
 export interface EditSnapshot {
   words: Word[];
   manualCuts: ManualCut[];
   sceneBoundaries: SceneBoundary[];
   speakers: SpeakerInfo[];
+  overlays: ImageOverlay[];
 }
 
 /** A contiguous kept segment of media, optionally subdivided by scene boundaries. */

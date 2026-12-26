@@ -13,6 +13,7 @@ import { reportError } from "./sentry";
 import * as wasm from "./ffmpeg";
 import type {
   AudioExportFormat,
+  ExportImageOverlay,
   ExportRequest,
   VideoExportFormat,
   VideoExportResolution,
@@ -35,12 +36,24 @@ export type MediaExportResult =
   | { engine: "wasm"; blob: Blob }
   | ({ engine: "native" } & NativeExport);
 
+/** One image overlay (geometry + bytes) to burn into a video export. */
+export interface MediaOverlayInput {
+  overlay: ExportImageOverlay;
+  ext: string;
+  data: Uint8Array;
+}
+
 export type MediaExportOptions =
   | {
       kind: "video";
       withAudio: boolean;
       format: VideoExportFormat;
       resolution: VideoExportResolution;
+      /** Image overlays to burn in; omitted when there are none. */
+      overlays?: MediaOverlayInput[];
+      /** Source video pixel dimensions for overlay placement. */
+      frameWidth?: number;
+      frameHeight?: number;
     }
   | { kind: "audio"; format: AudioExportFormat };
 
@@ -93,6 +106,10 @@ export async function exportMedia(
   onProgress: (ratio: number) => void,
   options: MediaExportOptions
 ): Promise<MediaExportResult> {
+  const overlays =
+    options.kind === "video" && options.overlays && options.overlays.length > 0
+      ? options.overlays
+      : null;
   if ((await activeMediaEngine()) === "native") {
     const request: ExportRequest =
       options.kind === "video"
@@ -105,6 +122,13 @@ export async function exportMedia(
               format: options.format,
               resolution: options.resolution,
             },
+            ...(overlays
+              ? {
+                  overlays,
+                  frameWidth: options.frameWidth ?? 0,
+                  frameHeight: options.frameHeight ?? 0,
+                }
+              : {}),
           }
         : { kind: "audio", keepRanges, editedDuration, options: { format: options.format } };
     try {
@@ -120,10 +144,23 @@ export async function exportMedia(
       ? await wasm.exportAudio(file, keepRanges, editedDuration, onProgress, {
           format: options.format,
         })
-      : await wasm.exportVideo(file, keepRanges, editedDuration, onProgress, {
-          withAudio: options.withAudio,
-          format: options.format,
-          resolution: options.resolution,
-        });
+      : await wasm.exportVideo(
+          file,
+          keepRanges,
+          editedDuration,
+          onProgress,
+          {
+            withAudio: options.withAudio,
+            format: options.format,
+            resolution: options.resolution,
+          },
+          overlays
+            ? {
+                inputs: overlays,
+                frameWidth: options.frameWidth ?? 0,
+                frameHeight: options.frameHeight ?? 0,
+              }
+            : undefined
+        );
   return { engine: "wasm", blob };
 }

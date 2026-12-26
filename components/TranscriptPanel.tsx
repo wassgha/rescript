@@ -8,6 +8,7 @@ import {
   ChevronLast,
   Eye,
   EyeOff,
+  ImagePlus,
   Merge,
   Pencil,
   RotateCcw,
@@ -34,11 +35,14 @@ import SpeakerLabel, {
   SelectionSpeakerPopover,
 } from "./SpeakerLabel";
 import {
+  formatTime,
   getActiveSceneBoundaries,
   getKeepRanges,
   isWordCutOut,
   mapSplitsToWords,
 } from "@/lib/edits";
+import { selectionTimeRange } from "@/lib/overlays";
+import { decodeImageFile } from "@/lib/imageAssets";
 import { useTranscriptSelection } from "@/hooks/useTranscriptSelection";
 import { useTranscriptPlayheadFollow } from "@/hooks/useTranscriptPlayheadFollow";
 import { useWordAnchorFloating } from "@/hooks/useWordAnchorFloating";
@@ -47,6 +51,10 @@ import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
 import { isTypingTarget } from "@/lib/keyboard";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
+
+function hasDraggedFiles(e: React.DragEvent): boolean {
+  return Array.from(e.dataTransfer.types).includes("Files");
+}
 
 const WordSpan = memo(function WordSpan({
   word,
@@ -137,6 +145,7 @@ export default function TranscriptPanel() {
   const importWords = useEditorStore((s) => s.importWords);
   const removeSceneBoundary = useEditorStore((s) => s.removeSceneBoundary);
   const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
+  const draggingAssetId = useEditorStore((s) => s.draggingAssetId);
   const playing = useEditorStore((s) => s.playing);
   const activeWordId = useEditorStore((s) => findActiveWordId(s.words, s.currentTime));
 
@@ -186,6 +195,149 @@ export default function TranscriptPanel() {
     freezeSelectionRef,
   });
 
+  // Image overlays are created by dropping onto the selected transcript words:
+  // either a library image dragged from the Media panel, or image files dragged
+  // in from Finder / Explorer. Only selected words accept the drop; anything
+  // else leaves the drag unaccepted.
+  const [dropActive, setDropActiveState] = useState(false);
+  const dropActiveRef = useRef(false);
+  const [fileDragArmed, setFileDragArmed] = useState(false);
+  const selectionRange = useMemo(
+    () => selectionTimeRange(words, selectedWordIds, cuts, duration),
+    [words, selectedWordIds, cuts, duration]
+  );
+  const setDropActive = useCallback((active: boolean) => {
+    if (dropActiveRef.current === active) return;
+    dropActiveRef.current = active;
+    setDropActiveState(active);
+  }, []);
+  useEffect(() => {
+    if (draggingAssetId == null) setDropActive(false);
+  }, [draggingAssetId, setDropActive]);
+  // A cancelled OS drag (Esc, or a drop outside the window) may never send
+  // dragleave here; clear the drag highlight on any drag end or drop.
+  useEffect(() => {
+    const reset = () => {
+      setDropActive(false);
+      setFileDragArmed(false);
+    };
+    window.addEventListener("dragend", reset);
+    window.addEventListener("drop", reset);
+    return () => {
+      window.removeEventListener("dragend", reset);
+      window.removeEventListener("drop", reset);
+    };
+  }, [setDropActive]);
+  const selectedWordTargetOk = useCallback(
+    (target: EventTarget | null): boolean => {
+      if (selectionRange == null) return false;
+      const el = target instanceof Element ? target : null;
+      const wordEl = el?.closest<HTMLElement>("[data-wid]");
+      if (!wordEl) return false;
+      const id = Number(wordEl.dataset.wid);
+      if (!Number.isFinite(id)) return false;
+      const s = useEditorStore.getState();
+      return s.mediaKind === "video" && s.selectedWordIds.includes(id);
+    },
+    [selectionRange]
+  );
+  const addDroppedImageFiles = useCallback(
+    async (files: File[], wordIds: number[]) => {
+      if (files.length === 0 || wordIds.length === 0) return;
+      const projectFile = useEditorStore.getState().videoFile;
+      let firstAssetId: number | null = null;
+      let rejected = false;
+      for (const file of files) {
+        const decoded = await decodeImageFile(file);
+        // Decoding is async: a project switch must not receive the image.
+        if (useEditorStore.getState().videoFile !== projectFile) return;
+        if (!decoded) {
+          rejected = true;
+          continue;
+        }
+        const id = useEditorStore.getState().addAsset({
+          name: decoded.name,
+          mime: decoded.mime,
+          width: decoded.width,
+          height: decoded.height,
+          blob: decoded.blob,
+        });
+        if (firstAssetId == null) firstAssetId = id;
+      }
+      if (firstAssetId != null) {
+        // Every valid image joins the Media library; the first one becomes the
+        // overlay for the dropped selection (use Replace to swap it).
+        useEditorStore.getState().createOverlayFromSelection(firstAssetId, wordIds);
+      } else if (rejected) {
+        alert(t("media.invalid"));
+      }
+    },
+    [t]
+  );
+  const handleTranscriptDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      const s = useEditorStore.getState();
+      if (s.draggingAssetId != null) {
+        if (!selectedWordTargetOk(e.target)) {
+          setDropActive(false);
+          return;
+        }
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setDropActive(true);
+        return;
+      }
+      if (!hasDraggedFiles(e)) return;
+      if (selectionRange == null || s.mediaKind !== "video") {
+        setFileDragArmed(false);
+        setDropActive(false);
+        return;
+      }
+      setFileDragArmed(true);
+      if (!selectedWordTargetOk(e.target)) {
+        setDropActive(false);
+        return;
+      }
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setDropActive(true);
+    },
+    [selectedWordTargetOk, selectionRange, setDropActive]
+  );
+  const handleTranscriptDragLeave = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDropActive(false);
+        setFileDragArmed(false);
+      }
+    },
+    [setDropActive]
+  );
+  const handleTranscriptDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      const s = useEditorStore.getState();
+      const valid = selectedWordTargetOk(e.target);
+      setDropActive(false);
+      setFileDragArmed(false);
+      if (s.draggingAssetId != null) {
+        if (!valid) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const assetId = s.draggingAssetId;
+        s.setDraggingAsset(null);
+        s.createOverlayFromSelection(assetId, s.selectedWordIds);
+        return;
+      }
+      if (!hasDraggedFiles(e) || !valid) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const wordIds = [...s.selectedWordIds];
+      const files = Array.from(e.dataTransfer.files);
+      void addDroppedImageFiles(files, wordIds);
+    },
+    [addDroppedImageFiles, selectedWordTargetOk, setDropActive]
+  );
+
   const {
     showFollowControl,
     followDirection,
@@ -207,7 +359,14 @@ export default function TranscriptPanel() {
     [handleWordClick, resumeFollowPlayhead]
   );
 
-  const toolbarOpen = !!(selection && !correcting && !assigningSpeaker);
+  // While dragging a library image, the drop hint replaces the selection toolbar.
+  const toolbarOpen = !!(
+    selection &&
+    !correcting &&
+    !assigningSpeaker &&
+    draggingAssetId == null &&
+    !fileDragArmed
+  );
   const { setFloating: setToolbarFloating, floatingStyles: toolbarStyles } =
     useWordAnchorFloating({
       open: toolbarOpen,
@@ -221,6 +380,15 @@ export default function TranscriptPanel() {
     useWordAnchorFloating({
       open: !!correcting,
       wordIds: correcting?.ids,
+      containerRef,
+      placement: "top",
+      offsetMain: 12,
+    });
+
+  const { setFloating: setDropFloating, floatingStyles: dropStyles } =
+    useWordAnchorFloating({
+      open: dropActive && !!selectionRange,
+      wordIds: selectedWordIds,
       containerRef,
       placement: "top",
       offsetMain: 12,
@@ -432,6 +600,15 @@ export default function TranscriptPanel() {
     return () => document.removeEventListener("keydown", handler);
   }, [status, words.length]);
 
+  const assetDragState: "armed" | "over" | undefined =
+    selectionRange == null
+      ? undefined
+      : dropActive
+        ? "over"
+        : draggingAssetId != null || fileDragArmed
+          ? "armed"
+          : undefined;
+
   const busy = status === "preparing" || status === "transcribing";
 
   return (
@@ -559,7 +736,13 @@ export default function TranscriptPanel() {
           )}
 
           {status === "ready" && (
-            <div className="transcript-words selection:bg-transparent">
+            <div
+              className="transcript-words selection:bg-transparent"
+              data-asset-drag={assetDragState}
+              onDragOver={handleTranscriptDragOver}
+              onDragLeave={handleTranscriptDragLeave}
+              onDrop={handleTranscriptDrop}
+            >
               {turns.map((turn) => {
                 const visible = showDeleted
                   ? turn.words
@@ -635,6 +818,22 @@ export default function TranscriptPanel() {
                   {t("transcript.correct")}
                 </button>
                 <SelectionSpeakerButton onClick={openSpeakerAssign} />
+              </div>
+            </FloatingPortal>
+          )}
+
+          {dropActive && selectionRange && (
+            <FloatingPortal>
+              <div
+                ref={setDropFloating}
+                data-transcript-drop-hint
+                style={dropStyles}
+                className="pointer-events-none z-50 flex items-center gap-1.5 rounded-full bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-lg shadow-indigo-900/20"
+              >
+                <ImagePlus size={13} />
+                {t("overlay.dropHintRange", {
+                  range: `${formatTime(selectionRange.start)} – ${formatTime(selectionRange.end)}`,
+                })}
               </div>
             </FloatingPortal>
           )}

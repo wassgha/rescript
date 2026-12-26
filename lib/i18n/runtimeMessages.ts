@@ -49,6 +49,8 @@ const runtimeMessageKeyList = [
   "error.clearRecent",
   "error.modelDownload",
   "error.gpuReset",
+  "overlay.exportUnavailable",
+  "overlay.exportTooLarge",
 ] as const satisfies readonly MessageKey[];
 
 export type RuntimeMessageKey = (typeof runtimeMessageKeyList)[number];

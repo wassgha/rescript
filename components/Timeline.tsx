@@ -36,6 +36,7 @@ import {
   trimEdgeBounds,
 } from "@/lib/edits";
 import type { ClipSegment, Word } from "@/lib/types";
+import { MIN_OVERLAY_DURATION } from "@/lib/overlays";
 import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import { VAD_SAMPLE_RATE } from "@/lib/vad";
 import { peakBetween } from "@/lib/waveform";
@@ -96,7 +97,8 @@ type DragKind =
    * moves); `lo`/`hi` bound it to this clip and the gap next to it, so an edge
    * can close a gap completely but never cross the neighbouring clip's handle.
    */
-  | { type: "trim"; edge: "in" | "out"; time: number; lo: number; hi: number };
+  | { type: "trim"; edge: "in" | "out"; time: number; lo: number; hi: number }
+  | { type: "overlay"; overlayId: number; edge: "start" | "end"; start: number; end: number };
 
 export default function Timeline() {
   const { t } = useI18n();
@@ -109,6 +111,13 @@ export default function Timeline() {
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
   const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
+  const overlays = useEditorStore((s) => s.overlays);
+  const selectedOverlayId = useEditorStore((s) => s.selectedOverlayId);
+  const assets = useEditorStore((s) => s.assets);
+  const assetNames = useMemo(
+    () => new Map(assets.map((asset) => [asset.id, asset.name])),
+    [assets]
+  );
   const status = useEditorStore((s) => s.status);
 
   const cuts = useCutRanges();
@@ -492,6 +501,19 @@ export default function Timeline() {
         drag.time = next;
         return;
       }
+      if (drag.type === "overlay") {
+        if (drag.edge === "start") {
+          const nextStart = Math.max(0, Math.min(t, drag.end - MIN_OVERLAY_DURATION));
+          store.setOverlayTiming(drag.overlayId, nextStart, drag.end);
+        } else {
+          const nextEnd = Math.min(
+            durationRef.current,
+            Math.max(t, drag.start + MIN_OVERLAY_DURATION)
+          );
+          store.setOverlayTiming(drag.overlayId, drag.start, nextEnd);
+        }
+        return;
+      }
     },
     [clips, cuts, pps, seekTo, splits, timeFromClientX]
   );
@@ -520,6 +542,7 @@ export default function Timeline() {
       const clip = clips.find((c) => t >= c.start && t < c.end);
       const cutIdx = cuts.findIndex((c) => t >= c.start && t < c.end);
       const store = useEditorStore.getState();
+      store.setSelectedOverlayId(null);
       if (cutIdx >= 0) {
         store.setSelectedCutIndex(cutIdx);
         store.setSelectedWords([]);
@@ -549,6 +572,26 @@ export default function Timeline() {
         origStart: word.start,
         origEnd: word.end,
       };
+      setDragging(true);
+    },
+    []
+  );
+
+  const startOverlayEdgeDrag = useCallback(
+    (
+      e: ReactPointerEvent,
+      overlayId: number,
+      edge: "start" | "end",
+      start: number,
+      end: number
+    ) => {
+      e.stopPropagation();
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      const store = useEditorStore.getState();
+      store.setSelectedOverlayId(overlayId);
+      store.beginGesture();
+      dragRef.current = { type: "overlay", overlayId, edge, start, end };
       setDragging(true);
     },
     []
@@ -838,6 +881,76 @@ export default function Timeline() {
           style={{ cursor: dragging ? "col-resize" : "default" }}
         >
           <div className="relative h-full" style={{ width: totalWidth }}>
+            {/* Image overlay spans — click to select, drag edges to retime */}
+            {overlays.map((overlay, i) => {
+              const selected = overlay.id === selectedOverlayId;
+              const left = overlay.start * pps;
+              const widthPx = Math.max(12, (overlay.end - overlay.start) * pps);
+              if (left + widthPx < scrollLeft - 40 || left > scrollLeft + width + 40) {
+                return null;
+              }
+              return (
+                <div
+                  key={`overlay-${overlay.id}`}
+                  data-tl-interactive
+                  data-overlay-chip={overlay.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const store = useEditorStore.getState();
+                    store.setSelectedOverlayId(overlay.id);
+                    seekTo(overlay.start);
+                  }}
+                  title={t("overlay.timelineLabel", {
+                    name: assetNames.get(overlay.assetId) ?? t("overlay.unnamed"),
+                  })}
+                  className={`absolute z-[7] flex h-4 cursor-pointer touch-none items-center gap-1 overflow-hidden rounded-full border px-1.5 text-[9px] font-medium leading-none transition-colors ${
+                    selected
+                      ? "border-indigo-500 bg-indigo-500 text-white shadow-sm"
+                      : "border-indigo-300/80 bg-indigo-100/95 text-indigo-700 hover:bg-indigo-200/90 dark:border-indigo-500/50 dark:bg-indigo-950/80 dark:text-indigo-200 dark:hover:bg-indigo-900/80"
+                  }`}
+                  style={{
+                    left,
+                    top: RULER_H + WORDBAR_H + 3 + (i % 3) * 16,
+                    width: widthPx,
+                  }}
+                >
+                  <span className="pointer-events-none min-w-0 flex-1 truncate">
+                    {assetNames.get(overlay.assetId) ?? t("overlay.unnamed")}
+                  </span>
+                  {selected && (
+                    <>
+                      <span
+                        data-tl-interactive
+                        onPointerDown={(e) =>
+                          startOverlayEdgeDrag(
+                            e,
+                            overlay.id,
+                            "start",
+                            overlay.start,
+                            overlay.end
+                          )
+                        }
+                        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize bg-white/45"
+                      />
+                      <span
+                        data-tl-interactive
+                        onPointerDown={(e) =>
+                          startOverlayEdgeDrag(
+                            e,
+                            overlay.id,
+                            "end",
+                            overlay.start,
+                            overlay.end
+                          )
+                        }
+                        className="absolute inset-y-0 right-0 z-10 w-1.5 cursor-ew-resize bg-white/45"
+                      />
+                    </>
+                  )}
+                </div>
+              );
+            })}
+
             {/* Split markers between touching clips — hover to reveal "join" */}
             {splits.map((b) => {
               const hovered = hoveredSplitId === b.id;

@@ -53,7 +53,9 @@ async function writeSnapshot() {
   if (
     s.words.length === 0 &&
     s.manualCuts.length === 0 &&
-    s.sceneBoundaries.length === 0
+    s.sceneBoundaries.length === 0 &&
+    s.overlays.length === 0 &&
+    s.assets.length === 0
   ) {
     return;
   }
@@ -75,6 +77,16 @@ async function writeSnapshot() {
       sceneBoundaries: s.sceneBoundaries,
       speakers: s.speakers,
       speakerCount: s.speakerCount,
+      // Object URLs are session-scoped; the stored record keeps only the bytes.
+      assets: s.assets.map((asset) => ({
+        id: asset.id,
+        name: asset.name,
+        mime: asset.mime,
+        width: asset.width,
+        height: asset.height,
+        blob: asset.blob,
+      })),
+      overlays: s.overlays,
       media: s.videoFile,
       mediaType: s.videoFile.type,
       ...(source

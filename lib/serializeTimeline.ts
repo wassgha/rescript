@@ -70,6 +70,18 @@ export const TIMELINE_FORMATS: {
   { value: "blender", label: "Blender", ext: "blend", needsFrameRate: false },
 ];
 
+/** One image overlay exported onto its own track for NLE editing. */
+export interface TimelineImageOverlay {
+  /** Image file name the NLE references (relink by name). */
+  name: string;
+  /** Intrinsic pixel size of the image. */
+  width: number;
+  height: number;
+  /** Timing in original media seconds. */
+  start: number;
+  end: number;
+}
+
 export interface TimelineExportOptions {
   keepRanges: TimeRange[];
   duration: number;
@@ -84,6 +96,8 @@ export interface TimelineExportOptions {
   audioRate?: number;
   /** The source video's own frame rate, when known (Blender needs the real one). */
   sourceFrameRate?: FrameRate | null;
+  /** Image overlays (video projects only; exported as tracks in XML/FCPXML). */
+  overlays?: TimelineImageOverlay[];
 }
 
 function frameRateRational(frameRate: TimelineFrameRate) {
@@ -107,6 +121,132 @@ export function mediaFileUrl(fileName: string, forResolve = false): string {
     : `file:///${encoded}`;
 }
 
+function framesToRational(
+  frames: number,
+  fr: { num: number; den: number }
+) {
+  return rational(frames * fr.den, fr.num);
+}
+
+/**
+ * Overlay image clips on extra video tracks above V1, timed to the edited
+ * timeline. Overlays that collide in time get their own lane (V2, V3, …), and
+ * gaps pad the time before/after each image. An overlay that spans a cut
+ * becomes one clip per kept part, matching where that content plays after the
+ * edit. Frame math mirrors the V1 clips so every boundary lands on the spine.
+ */
+function buildOverlayTracks(
+  overlays: TimelineImageOverlay[],
+  keepRanges: TimeRange[],
+  frameRate: TimelineFrameRate
+): Timeline["tracks"] {
+  if (overlays.length === 0) return [];
+  const fr = frameRateRational(frameRate);
+  const fps = fr.num / fr.den;
+  const keepFrames = keepRanges.map((range) =>
+    Math.max(0, Math.round((range.end - range.start) * fps))
+  );
+  const sequenceFrames = keepFrames.reduce((sum, frames) => sum + frames, 0);
+  if (sequenceFrames <= 0) return [];
+
+  interface LaneClip {
+    startF: number;
+    endF: number;
+    overlay: TimelineImageOverlay;
+  }
+  const lanes: LaneClip[][] = [];
+  for (const overlay of overlays) {
+    if (!overlay.name.trim() || !(overlay.end > overlay.start)) continue;
+    const clips: LaneClip[] = [];
+    let offsetFrames = 0;
+    keepRanges.forEach((keep, index) => {
+      const rangeFrames = keepFrames[index];
+      const partStart = Math.max(overlay.start, keep.start);
+      const partEnd = Math.min(overlay.end, keep.end);
+      if (partEnd - partStart > 1e-4) {
+        const startF = Math.max(
+          offsetFrames,
+          Math.min(
+            offsetFrames + Math.round((partStart - keep.start) * fps),
+            offsetFrames + rangeFrames
+          )
+        );
+        const endF = Math.max(
+          offsetFrames,
+          Math.min(
+            offsetFrames + Math.round((partEnd - keep.start) * fps),
+            offsetFrames + rangeFrames
+          )
+        );
+        if (endF > startF) clips.push({ startF, endF, overlay });
+      }
+      offsetFrames += rangeFrames;
+    });
+    if (clips.length === 0) continue;
+    clips.sort((a, b) => a.startF - b.startF);
+    let lane = lanes.find((entries) =>
+      clips.every((clip) =>
+        entries.every(
+          (other) => clip.endF <= other.startF || clip.startF >= other.endF
+        )
+      )
+    );
+    if (!lane) {
+      lane = [];
+      lanes.push(lane);
+    }
+    lane.push(...clips);
+  }
+
+  const available = {
+    startTime: ZERO,
+    duration: framesToRational(sequenceFrames, fr),
+  };
+  return lanes.map((lane, laneIndex) => {
+    const items: Timeline["tracks"][number]["items"] = [];
+    let cursor = 0;
+    for (const clip of [...lane].sort((a, b) => a.startF - b.startF)) {
+      if (clip.startF > cursor) {
+        items.push({
+          kind: "gap",
+          sourceRange: {
+            startTime: ZERO,
+            duration: framesToRational(clip.startF - cursor, fr),
+          },
+        });
+      }
+      items.push({
+        kind: "clip",
+        name: clip.overlay.name,
+        mediaReference: {
+          type: "external",
+          name: clip.overlay.name,
+          targetUrl: mediaFileUrl(clip.overlay.name, false),
+          mediaKind: "image",
+          availableRange: available,
+          streamInfo: {
+            hasVideo: true,
+            hasAudio: false,
+            width: Math.max(1, Math.round(clip.overlay.width)),
+            height: Math.max(1, Math.round(clip.overlay.height)),
+            frameRate: fr,
+          },
+        },
+        sourceRange: {
+          startTime: ZERO,
+          duration: framesToRational(clip.endF - clip.startF, fr),
+        },
+      });
+      cursor = clip.endF;
+    }
+    return {
+      kind: "video" as const,
+      name: `V${laneIndex + 2}`,
+      items,
+    };
+  });
+}
+
 export function buildNleTimeline(options: TimelineExportOptions): Timeline {
   const {
     keepRanges,
@@ -119,6 +259,7 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
     width = 1920,
     height = 1080,
     audioRate = 48000,
+    overlays = [],
   } = options;
 
   if (keepRanges.length === 0) {
@@ -167,6 +308,7 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
       name: "V1",
       items: keepRanges.map((r, i) => makeClip(r, i, "video")),
     });
+    tracks.push(...buildOverlayTracks(overlays, keepRanges, frameRate));
   }
   if (withAudio) {
     tracks.push({
@@ -215,6 +357,65 @@ export function stripFcpxmlModDate(xml: string): string {
   return xml.replace(/(<project\b[^>]*?)\s+modDate="[^"]*"/g, "$1");
 }
 
+/**
+ * xmeml marks still-image clipitems with <stillframe>TRUE</stillframe>. The
+ * @chatoctopus/timeline writer has no image flag, so add it to every clipitem
+ * whose file is an image; without it Premiere/Resolve can treat the image as
+ * a video file with no frames.
+ */
+function markXmemlStills(xml: string): string {
+  return xml.replace(/<clipitem\b[^>]*>[\s\S]*?<\/clipitem>/g, (block) => {
+    const url = /<pathurl>([^<]*)<\/pathurl>/.exec(block)?.[1] ?? "";
+    if (!/\.(png|jpe?g|webp|gif|bmp|tiff?)(?:[?#][^<]*)?$/i.test(url)) {
+      return block;
+    }
+    if (block.includes("<stillframe>")) return block;
+    return block.replace(
+      /([ \t]*)(<out>[^<]*<\/out>)/,
+      (_, indent: string, out: string) =>
+        `${indent}${out}\n${indent}<stillframe>TRUE</stillframe>`
+    );
+  });
+}
+
+/**
+ * @chatoctopus/timeline emits one <audio><track> per video track plus one per
+ * audio track. Overlay video tracks carry no audio, so they leave empty audio
+ * tracks behind and push the real audio track's index past them. Drop the empty
+ * tracks and renumber the remaining audio tracks (and the trackindex references
+ * inside their clipitems) to match their new positions.
+ */
+function normalizeXmemlAudioTracks(xml: string): string {
+  const OPEN = "\n      <audio>\n";
+  const CLOSE = "\n      </audio>";
+  const start = xml.indexOf(OPEN);
+  if (start < 0) return xml;
+  const contentStart = start + OPEN.length;
+  const closeAt = xml.indexOf(CLOSE, contentStart);
+  if (closeAt < 0) return xml;
+  const section = xml.slice(contentStart, closeAt);
+  let position = 0;
+  let changed = false;
+  const rewritten = section.replace(
+    /^ {8}<track>\n[\s\S]*?^ {8}<\/track>\n?/gm,
+    (block) => {
+      if (!block.includes("<clipitem")) {
+        changed = true;
+        return "";
+      }
+      position += 1;
+      const renumbered = block.replace(
+        /<trackindex>\d+<\/trackindex>/g,
+        `<trackindex>${position}</trackindex>`
+      );
+      if (renumbered !== block) changed = true;
+      return renumbered;
+    }
+  );
+  if (!changed) return xml;
+  return xml.slice(0, contentStart) + rewritten + xml.slice(closeAt);
+}
+
 export type TimelineXmlFormat = "resolve" | "premiere" | "fcpx";
 
 export function serializeTimelineXml(
@@ -232,9 +433,11 @@ export function serializeTimelineXml(
         }
       }
     }
-    return writeXMEML(timeline);
+    return normalizeXmemlAudioTracks(markXmemlStills(writeXMEML(timeline)));
   }
-  if (format === "premiere") return writeXMEML(timeline);
+  if (format === "premiere") {
+    return normalizeXmemlAudioTracks(markXmemlStills(writeXMEML(timeline)));
+  }
 
   // A single FCP asset-clip carries both the video and the audio of its asset.
   // Our parallel V1/A1 tracks are the same media over the same ranges, so

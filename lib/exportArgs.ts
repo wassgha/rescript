@@ -64,6 +64,33 @@ export interface EncoderTuning {
  */
 export const VIDEOTOOLBOX_QUALITY = 65;
 
+/** An image overlay to burn into a video export; times are original-media seconds. */
+export interface ExportImageOverlay {
+  start: number;
+  end: number;
+  /** Normalized frame-space box (0..1). */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** One overlay image input for a video export, in filtergraph input order. */
+export interface ExportOverlayInput {
+  overlay: ExportImageOverlay;
+  /** File extension with dot (".png", ".jpg", ".jpeg", ".webp", ".gif"). */
+  ext: string;
+  data: Uint8Array;
+}
+
+/** Overlay burn-in inputs for a video export. */
+export interface VideoOverlayExport {
+  overlays: ExportImageOverlay[];
+  /** Source video pixel dimensions, used to scale and place overlays. */
+  frameWidth: number;
+  frameHeight: number;
+}
+
 /** Everything about an export except where its input and output live. */
 export interface ExportPlan {
   /** `-filter_complex` graph. */
@@ -84,6 +111,14 @@ export const VIDEO_RESOLUTIONS: readonly VideoExportResolution[] = [
   "2160",
 ];
 export const AUDIO_FORMATS: readonly AudioExportFormat[] = ["m4a", "mp3", "wav"];
+
+/** Image extensions the export pipeline can decode on both engines. */
+const OVERLAY_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"] as const;
+
+/** Limits for overlay data crossing the renderer → main process boundary. */
+export const MAX_EXPORT_OVERLAYS = 32;
+export const MAX_OVERLAY_INPUT_BYTES = 25 * 1024 * 1024;
+export const MAX_OVERLAY_TOTAL_BYTES = 100 * 1024 * 1024;
 
 const SHORT_SIDE: Record<Exclude<VideoExportResolution, "original">, number> = {
   "720": 720,
@@ -159,15 +194,71 @@ export function defaultExportResolution(
 }
 
 /**
+ * Output pixel dimensions for a source size and resolution option, matching
+ * the scale filter's `trunc(iw*k/2)*2` rounding. Null for invalid input.
+ */
+export function exportFrameSize(
+  width: number,
+  height: number,
+  resolution: VideoExportResolution
+): { width: number; height: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  if (resolution === "original") {
+    return { width: Math.round(width), height: Math.round(height) };
+  }
+  const k = Math.min(1, SHORT_SIDE[resolution] / Math.min(width, height));
+  return {
+    width: Math.max(2, Math.trunc((width * k) / 2) * 2),
+    height: Math.max(2, Math.trunc((height * k) / 2) * 2),
+  };
+}
+
+/**
+ * Map an overlay's original-media [start, end) onto the edited timeline: the
+ * union of its intersections with each keep range, shifted past removed media.
+ */
+export function overlayOutputRanges(
+  overlay: Pick<ExportImageOverlay, "start" | "end">,
+  keepRanges: TimeRange[]
+): TimeRange[] {
+  const out: TimeRange[] = [];
+  let offset = 0;
+  for (const keep of keepRanges) {
+    const start = Math.max(overlay.start, keep.start);
+    const end = Math.min(overlay.end, keep.end);
+    if (end - start > 1e-4) {
+      out.push({
+        start: offset + (start - keep.start),
+        end: offset + (end - keep.start),
+      });
+    }
+    offset += Math.max(0, keep.end - keep.start);
+  }
+  return out;
+}
+
+function overlayEnableExpression(ranges: TimeRange[]): string {
+  return ranges
+    .map((r) => `gte(t,${r.start.toFixed(3)})*lt(t,${r.end.toFixed(3)})`)
+    .join("+");
+}
+
+/**
  * Keep only `keepRanges` of the original media and concatenate them.
  * Re-encodes so cuts land exactly on word boundaries rather than keyframes.
  * `withAudio: false` renders a silent source, whose missing [0:a] would
  * otherwise fail the whole filtergraph.
+ *
+ * `overlayExport` burns image overlays onto the final video: each overlay is
+ * supplied as an extra input (`[1:v]`, `[2:v]`, …) in the same order.
  */
 export function buildVideoExport(
   keepRanges: TimeRange[],
   { withAudio = true, format = "mp4", resolution = "original" }: VideoExportOptions = {},
-  { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {}
+  { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {},
+  overlayExport?: VideoOverlayExport
 ): ExportPlan {
   const scale = scaleFilter(resolution);
   const parts: string[] = [];
@@ -187,9 +278,31 @@ export function buildVideoExport(
     `;${labels.join("")}concat=n=${keepRanges.length}:v=1:a=${
       withAudio ? 1 : 0
     }[outv]${withAudio ? "[outa]" : ""}`;
-  const videoMap = scale ? "[vout]" : "[outv]";
+  let videoMap = scale ? "[vout]" : "[outv]";
   if (scale) {
     filter += `;[outv]${scale}[vout]`;
+  }
+
+  if (overlayExport && overlayExport.overlays.length > 0) {
+    const frame = exportFrameSize(
+      overlayExport.frameWidth,
+      overlayExport.frameHeight,
+      resolution
+    );
+    if (frame) {
+      overlayExport.overlays.forEach((overlay, i) => {
+        const ranges = overlayOutputRanges(overlay, keepRanges);
+        if (ranges.length === 0) return;
+        const w = Math.max(1, Math.round(frame.width * overlay.width));
+        const h = Math.max(1, Math.round(frame.height * overlay.height));
+        const x = Math.round(frame.width * overlay.x);
+        const y = Math.round(frame.height * overlay.y);
+        filter +=
+          `;[${i + 1}:v]format=rgba,scale=${w}:${h}[ovs${i}]` +
+          `;${videoMap}[ovs${i}]overlay=x=${x}:y=${y}:enable='${overlayEnableExpression(ranges)}'[vov${i}]`;
+        videoMap = `[vov${i}]`;
+      });
+    }
   }
 
   // yuv420p: a 10-bit or 4:2:2 source (HEVC from a phone, ProRes) otherwise
@@ -273,6 +386,11 @@ export type ExportRequest =
       keepRanges: TimeRange[];
       editedDuration: number;
       options: Required<VideoExportOptions>;
+      /** Image overlays to burn in, one extra input each (in this order). */
+      overlays?: ExportOverlayInput[];
+      /** Source video pixel dimensions for overlay placement. */
+      frameWidth?: number;
+      frameHeight?: number;
     }
   | {
       kind: "audio";
@@ -289,6 +407,27 @@ export const MAX_EXPORT_RANGES = 20_000;
 
 function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isUint8Array(value: unknown): value is Uint8Array {
+  return (
+    value instanceof Uint8Array ||
+    (typeof value === "object" &&
+      value !== null &&
+      Object.prototype.toString.call(value) === "[object Uint8Array]")
+  );
+}
+
+function parseExportImageOverlay(value: unknown): ExportImageOverlay | null {
+  if (!value || typeof value !== "object") return null;
+  const { start, end, x, y, width, height } = value as Record<string, unknown>;
+  if (!isFiniteNonNegative(start) || !isFiniteNonNegative(end) || end <= start) return null;
+  if (!isFiniteNonNegative(x) || !isFiniteNonNegative(y)) return null;
+  if (x > 1 || y > 1) return null;
+  if (!isFiniteNonNegative(width) || !isFiniteNonNegative(height)) return null;
+  if (width <= 0 || height <= 0 || width > 1 || height > 1) return null;
+  if (x + width > 1.0001 || y + height > 1.0001) return null;
+  return { start, end, x, y, width, height };
 }
 
 /**
@@ -323,7 +462,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
     if (typeof withAudio !== "boolean") return null;
     if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
     if (!VIDEO_RESOLUTIONS.includes(resolution as VideoExportResolution)) return null;
-    return {
+    const base: ExportRequest = {
       kind,
       keepRanges: ranges,
       editedDuration,
@@ -333,6 +472,51 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         resolution: resolution as VideoExportResolution,
       },
     };
+    const raw = value as Record<string, unknown>;
+    if (raw.overlays === undefined || raw.overlays === null) return base;
+    if (!Array.isArray(raw.overlays)) return null;
+    if (raw.overlays.length === 0) return base;
+    if (raw.overlays.length > MAX_EXPORT_OVERLAYS) return null;
+    const { frameWidth, frameHeight } = raw;
+    if (
+      typeof frameWidth !== "number" ||
+      !Number.isInteger(frameWidth) ||
+      frameWidth <= 0 ||
+      frameWidth > 16384 ||
+      typeof frameHeight !== "number" ||
+      !Number.isInteger(frameHeight) ||
+      frameHeight <= 0 ||
+      frameHeight > 16384
+    ) {
+      return null;
+    }
+    let totalBytes = 0;
+    const overlays: ExportOverlayInput[] = [];
+    for (const entry of raw.overlays) {
+      if (!entry || typeof entry !== "object") return null;
+      const candidate = entry as Record<string, unknown>;
+      const ext = candidate.ext;
+      if (
+        typeof ext !== "string" ||
+        !(OVERLAY_EXTENSIONS as readonly string[]).includes(ext)
+      ) {
+        return null;
+      }
+      const data = candidate.data;
+      if (
+        !isUint8Array(data) ||
+        data.byteLength === 0 ||
+        data.byteLength > MAX_OVERLAY_INPUT_BYTES
+      ) {
+        return null;
+      }
+      totalBytes += data.byteLength;
+      if (totalBytes > MAX_OVERLAY_TOTAL_BYTES) return null;
+      const overlay = parseExportImageOverlay(candidate.overlay);
+      if (!overlay) return null;
+      overlays.push({ overlay, ext, data });
+    }
+    return { ...base, overlays, frameWidth, frameHeight };
   }
   if (!AUDIO_FORMATS.includes(opts.format as AudioExportFormat)) return null;
   return {

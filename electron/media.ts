@@ -50,6 +50,7 @@ import {
   type ExportPlan,
   type ExportRequest,
   type FrameRate,
+  type VideoOverlayExport,
 } from "../lib/exportArgs";
 import {
   isNoSpace,
@@ -163,8 +164,21 @@ async function renderConfigs(
     const plan = buildAudioExport(request.keepRanges, request.options);
     return [{ plan, hardwareDecode: false, hardwareEncode: false }];
   }
+  const overlaySpec: VideoOverlayExport | undefined =
+    request.overlays && request.overlays.length > 0
+      ? {
+          overlays: request.overlays.map((entry) => entry.overlay),
+          frameWidth: request.frameWidth ?? 0,
+          frameHeight: request.frameHeight ?? 0,
+        }
+      : undefined;
   const software: RenderConfig = {
-    plan: buildVideoExport(request.keepRanges, request.options, { x264Preset: "veryfast" }),
+    plan: buildVideoExport(
+      request.keepRanges,
+      request.options,
+      { x264Preset: "veryfast" },
+      overlaySpec
+    ),
     hardwareDecode: false,
     hardwareEncode: false,
   };
@@ -176,9 +190,12 @@ async function renderConfigs(
   if (!hardwareDecode && !hardwareEncode) return [software];
   const fast: RenderConfig = {
     plan: hardwareEncode
-      ? buildVideoExport(request.keepRanges, request.options, {
-          h264Encoder: "h264_videotoolbox",
-        })
+      ? buildVideoExport(
+          request.keepRanges,
+          request.options,
+          { h264Encoder: "h264_videotoolbox" },
+          overlaySpec
+        )
       : software.plan,
     hardwareDecode,
     hardwareEncode,
@@ -553,9 +570,19 @@ export function registerMediaIpc(): void {
       const { ext, filter } = configs[0].plan;
       const out = tempPath(`.${ext}`);
       const graphPath = tempPath(".txt");
+      const overlayPaths: string[] = [];
       try {
         await writeFile(graphPath, filter, "utf8");
+        if (request.kind === "video" && request.overlays?.length) {
+          for (const overlay of request.overlays) {
+            const overlayPath = tempPath(overlay.ext);
+            await writeFile(overlayPath, overlay.data);
+            overlayPaths.push(overlayPath);
+          }
+        }
       } catch (err) {
+        await removeQuietly(graphPath);
+        await Promise.all(overlayPaths.map(removeQuietly));
         return ioFail(err);
       }
 
@@ -571,6 +598,7 @@ export function registerMediaIpc(): void {
         label: configLabel(config),
         args: nativeExportArgs(entry.path, graphPath, config.plan, out, {
           hardwareDecode: config.hardwareDecode,
+          overlayInputs: overlayPaths,
         }),
       }));
       const { outcome, used, fallbacks } = await runAttempts(binary, attempts, {
@@ -589,6 +617,7 @@ export function registerMediaIpc(): void {
       });
       jobs.delete(jobId);
       await removeQuietly(graphPath);
+      await Promise.all(overlayPaths.map(removeQuietly));
       if (!outcome.ok) {
         await removeQuietly(out);
         return failFromRun(outcome);
