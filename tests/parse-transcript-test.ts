@@ -52,6 +52,30 @@ Alice: How are you?
 
 {
   const { words } = parseTranscript(
+    `WEBVTT
+
+NOTE editor comment
+not spoken
+
+NOTEBOOK
+00:00.000 --> 00:01.000
+NOTE this
+NOTEBOOK
+
+NOTE	private note
+
+00:01.000 --> 00:02.000
+Next
+`,
+    "notes.vtt"
+  );
+  assert(words.map((w) => w.text).join(" ") === "NOTE this NOTEBOOK Next", "vtt NOTE in cue text");
+  assert(words[0].start === 0 && words[2].end === 1, "vtt NOTE cue timing");
+  console.log("vtt notes: ok");
+}
+
+{
+  const { words } = parseTranscript(
     JSON.stringify({
       words: [
         { text: "One", start: 0, end: 0.4, speaker: "A" },
