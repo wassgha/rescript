@@ -205,8 +205,9 @@ function parseVtt(text: string): Cue[] {
     const lines = block
       .split("\n")
       .map((l) => l.trimEnd())
-      .filter((l) => l.length > 0 && !l.startsWith("NOTE"));
-    if (lines.length === 0) continue;
+      .filter((l) => l.length > 0);
+    // NOTE starts a comment block, but is ordinary text after cue timing.
+    if (!lines.length || /^NOTE(?:[ \t]|$)/.test(lines[0])) continue;
     let idx = 0;
     // Optional cue identifier line before the arrow.
     if (!parseTimeRange(lines[0])) {
